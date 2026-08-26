@@ -11,12 +11,12 @@
 ## 品牌与 logo（唯一来源，重要）
 
 - **logo 唯一来源：本仓库 `docs/logo/`**，所有图标/宣传图只从这里取，禁止在别处引入或保留其它设计稿。
-- App 图标用 `docs/logo/app-icon-no-text.png`（无文字版）；登录页/宣传位可用带字版 `agentpilot_logo.*` 或 `app-icon.png`。
+- App 图标用 `docs/logo/app-icon-no-text.png`（无文字版）；登录页/宣传位可用带字版 `lingque_logo.*` 或 `app-icon.png`。
 - 修改应用名/品牌时，iOS（`Info.plist`）与 Android（`AndroidManifest.xml`）两套显示名要同步改。
 
 ## 手机端构建与安装（iOS）
 
-- 产品名：`灵雀 Lingque`（包名 `net.zhileai.agentpilot`，个人 Team `6UMHQGZ6C6`）。
+- 产品名：`灵雀 Lingque`（包名 `net.zhileai.lingque`，个人 Team `6UMHQGZ6C6`）。
 - 构建：`flutter analyze` 零问题后 `flutter build ios --release`。
 - **安装一律用升级式**（`xcrun devicectl device install app`，不卸载），否则登录态（shared_preferences）会丢；禁止自定义 uninstall 后再装。
 - 免费开发者证书有效期 7 天，到期需重新签名安装。

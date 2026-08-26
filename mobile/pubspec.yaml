@@ -1,4 +1,4 @@
-name: agentpilot
+name: lingque
 description: 灵雀 Lingque 手机端：遥控电脑上的 AI Agent。账号 + 云端中继，设备配对、权限审批、实时进度。
 publish_to: "none"
 version: 0.1.0

@@ -1,4 +1,4 @@
-# AgentPilot · Control Your AI Agents from Your Phone
+# Lingque · Control Your AI Agents from Your Phone
 
 > Control the AI coding agents on your computer from your phone. Account system + cloud relay: install the desktop app and the mobile app, log in with the same account, and your phone can see your computers, dispatch tasks, approve permissions, and watch progress in real time — from anywhere, not just your LAN.
 
@@ -32,7 +32,7 @@ The project provides an official relay service — you only need the **clients**
 ### Option 2: Self-host the relay (Docker, one command)
 
 ```bash
-git clone https://github.com/flying-nimbus-frog/agentpilot.git && cd agentpilot/relay \
+git clone https://github.com/flying-nimbus-frog/lingque.git && cd lingque/relay \
   && echo "RELAY_JWT_SECRET=$(openssl rand -hex 32)" > .env \
   && docker compose up -d --build
 ```
@@ -72,7 +72,7 @@ Mobile app ──HTTPS/WSS──▶ Cloud relay ◀──WSS── Desktop app (
 ## 📂 Repository Layout
 
 ```
-agentpilot/
+lingque/
 ├── relay/       # Cloud relay server (incl. Docker deployment)
 ├── desktop/     # Desktop app (Tauri)
 ├── mobile/      # Mobile app (Flutter)

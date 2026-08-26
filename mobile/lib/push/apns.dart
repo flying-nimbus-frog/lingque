@@ -2,7 +2,7 @@ import 'package:flutter/services.dart';
 
 /// APNs 推送工具（iOS 原生通道）
 class Apns {
-  static const _channel = MethodChannel('agentpilot/apns');
+  static const _channel = MethodChannel('lingque/apns');
   static void Function(String)? _onToken;
   static bool _listening = false;
 

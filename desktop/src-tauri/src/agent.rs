@@ -18,7 +18,7 @@ pub fn find_opencode() -> Option<PathBuf> {
 }
 
 /// 从 DeepSeek Harness (DSH) 的凭据文件复用 `DEEPSEEK_API_KEY`，已移除：
-/// 模型/凭据跟随 opencode 自身配置（auth.json），AgentPilot 不注入任何模型相关设置。
+/// 模型/凭据跟随 opencode 自身配置（auth.json），Lingque 不注入任何模型相关设置。
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var("PATH").unwrap_or_default();
     for dir in path.split(':') {

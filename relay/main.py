@@ -28,7 +28,7 @@ from ratelimit import RateLimiter
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("relay")
 
-app = FastAPI(title="AgentPilot Relay", version="2.1.0")
+app = FastAPI(title="Lingque Relay", version="2.1.0")
 
 # 开发/Web 调试用 CORS（RELAY_CORS=1 开启；手机原生 App 不受 CORS 限制）
 if os.environ.get("RELAY_CORS") == "1":
@@ -140,8 +140,8 @@ def register(body: RegisterIn, request: Request):
     vt = create_one_time_token(user["id"], "verify", 24 * 3600)
     mailer.send_mail(
         email,
-        "AgentPilot email verification",
-        f"欢迎注册 AgentPilot！请点击以下链接完成邮箱验证（24 小时内有效）：\n\n{mailer.build_verify_url(vt)}",
+        "Lingque email verification",
+        f"欢迎注册 Lingque！请点击以下链接完成邮箱验证（24 小时内有效）：\n\n{mailer.build_verify_url(vt)}",
     )
     ver = 0
     return {
@@ -283,8 +283,8 @@ def api_resend_verification(authorization: str | None = Header(None)):
     vt = create_one_time_token(user["id"], "verify", 24 * 3600)
     mailer.send_mail(
         user["email"],
-        "AgentPilot email verification",
-        f"Welcome to AgentPilot! Click the link below to verify your email (valid for 24 hours):\n\n{mailer.build_verify_url(vt)}",
+        "Lingque email verification",
+        f"Welcome to Lingque! Click the link below to verify your email (valid for 24 hours):\n\n{mailer.build_verify_url(vt)}",
     )
     return {"ok": True, "message": "Verification email sent", "verificationSent": mailer.enabled()}
 
@@ -299,7 +299,7 @@ def api_forgot_password(body: ForgotIn, request: Request):
         rt = create_one_time_token(user["id"], "reset", 3600)
         mailer.send_mail(
             email,
-            "AgentPilot password reset",
+            "Lingque password reset",
             f"Click the link below to reset your password (valid for 1 hour):\n\n{mailer.build_reset_url(rt)}",
         )
     return {"ok": True, "message": "If the email is registered, a reset link has been sent"}

@@ -1,6 +1,6 @@
-# 桌面端 AgentPilot 安装部署教程
+# 桌面端 Lingque 安装部署教程
 
-> 目标：让另一台电脑（或另一个 AI 智能体）从源码构建、安装并配置 AgentPilot 桌面端。
+> 目标：让另一台电脑（或另一个 AI 智能体）从源码构建、安装并配置 Lingque 桌面端。
 > 适用：macOS（Apple Silicon / Intel）
 
 ---
@@ -35,21 +35,21 @@ npm run tauri dev
 
 # 构建安装包（dmg）
 npm run tauri build
-# 产物: desktop/src-tauri/target/release/bundle/dmg/AgentPilot_0.1.0_aarch64.dmg
+# 产物: desktop/src-tauri/target/release/bundle/dmg/Lingque_0.1.0_aarch64.dmg
 ```
 
 ## 3. 安装到 Applications
 
 ```bash
 hdiutil attach desktop/src-tauri/target/release/bundle/dmg/*.dmg
-cp -R "/Volumes/AgentPilot/AgentPilot.app" /Applications/
-hdiutil detach /Volumes/AgentPilot
+cp -R "/Volumes/Lingque/Lingque.app" /Applications/
+hdiutil detach /Volumes/Lingque
 ```
 
 ⚠️ 未签名（无 Developer ID）时首次打开：
 ```bash
-xattr -cr /Applications/AgentPilot.app   # 清除隔离标记
-open /Applications/AgentPilot.app        # 或右键 → 打开
+xattr -cr /Applications/Lingque.app   # 清除隔离标记
+open /Applications/Lingque.app        # 或右键 → 打开
 ```
 
 ## 4. 首次使用配置（关键）
@@ -110,7 +110,7 @@ lsof -ti :4097 | xargs kill
 ## 7. 卸载
 
 ```bash
-rm -rf /Applications/AgentPilot.app
+rm -rf /Applications/Lingque.app
 rm -rf "$HOME/Library/Application Support/net.zhileai.ocremote"
 rm -rf "$HOME/Library/Logs/net.zhileai.ocremote"
 ```

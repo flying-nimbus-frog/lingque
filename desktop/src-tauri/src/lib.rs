@@ -103,7 +103,7 @@ async fn device_register(
         cfg.device_id = resp.pending_id.clone();
     });
     eprintln!(
-        "[agentpilot] 待配对设备已创建，配对码 {:.6}（{:.6} 秒有效）",
+        "[lingque] 待配对设备已创建，配对码 {:.6}（{:.6} 秒有效）",
         resp.pairing_code, resp.expires_in
     );
     engine::emit_status(&app, &state.store, &state.opencode).await;
@@ -142,7 +142,7 @@ async fn device_unbind(app: AppHandle, state: State<'_, AppState>) -> Result<(),
         let url = s.http_base();
         let (token, device_id) = (s.token.clone(), s.device_id.clone());
         if let Err(e) = relay::delete_device(&url, &token, &device_id).await {
-            eprintln!("[agentpilot] 删除中继设备失败（忽略）: {e}");
+            eprintln!("[lingque] 删除中继设备失败（忽略）: {e}");
         }
     }
     state.store.update(|cfg| {
@@ -262,8 +262,8 @@ pub fn run() {
                 let dir = store_a.get().agent_dir;
                 let mut oc = opencode_a.lock().await;
                 match oc.start(&dir).await {
-                    Ok(()) => eprintln!("[agentpilot] opencode 已自动启动"),
-                    Err(e) => eprintln!("[agentpilot] opencode 自动启动失败: {e}"),
+                    Ok(()) => eprintln!("[lingque] opencode 已自动启动"),
+                    Err(e) => eprintln!("[lingque] opencode 自动启动失败: {e}"),
                 }
                 drop(oc);
                 engine::emit_status(&app_a, &store_a, &opencode_a).await;

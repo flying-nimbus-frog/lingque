@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AgentPilot</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+
+  <body>
+    <!-- ================= 水滴态（最小，瞬态） ================= -->
+    <div id="view-drop" class="view hidden">
+      <button id="drop-btn" class="drop-btn" data-tauri-drag-region title="AgentPilot · 点击展开">
+        <span class="drop-core"></span>
+      </button>
+    </div>
+
+    <!-- ================= 展开面板态（固定背景框） ================= -->
+    <div id="view-full" class="view hidden">
+      <header class="head" data-tauri-drag-region>
+        <div class="logo head-logo" id="head-logo" title="收起为水滴"><div class="logo-core"></div></div>
+        <button class="status-chip chip-btn" id="head-device" title="设备 / 配对">设备 · 未登录</button>
+        <button class="status-chip chip-btn" id="head-agent" title="点按启停 Agent">Agent · 已停止</button>
+        <div class="head-btns">
+          <button id="btn-head-settings" class="pill-btn" title="账号">
+            <span class="acc-label" id="head-acc-label">未登录</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 浮层卡片：悬于头部条下方，不被头部条边界遮挡 -->
+      <main class="overlay hidden" id="overlay">
+        <!-- 设备页 -->
+        <div id="page-device">
+          <!-- 未登录 -->
+          <section class="stage compact hidden" id="stage-login">
+            <p>登录后即可出配对码，让手机远程连接这台电脑的 opencode。</p>
+            <div class="btns">
+              <button id="btn-stage-login" class="primary">登录 / 注册</button>
+            </div>
+          </section>
+
+          <!-- 待配对 -->
+          <section class="stage compact hidden" id="stage-pair">
+            <div class="pairing hidden" id="pairing-box">
+              <div class="pairing-code" id="pairing-code">------</div>
+            </div>
+            <p id="pair-hint">出配对码，手机确认（10 分钟有效）</p>
+            <div class="btns">
+              <button id="btn-stage-pair" class="primary">出配对码</button>
+              <button id="btn-stage-unpair" class="ghost danger hidden">解绑</button>
+            </div>
+          </section>
+
+          <!-- 已配对 -->
+          <section class="stage compact hidden" id="stage-ready">
+            <p class="stage-title" id="ready-title">已配对 · 在线</p>
+            <p id="ready-sub">手机 App 打开即可连接</p>
+            <div class="btns">
+              <button id="btn-stage-unpair2" class="ghost danger">解绑设备</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Agent 页 -->
+        <div id="page-agent" class="hidden">
+          <section class="stage compact">
+            <p class="stage-title" id="agent-page-title">Agent · 已停止</p>
+            <p>工作目录、权限跟随本机 opencode 配置。</p>
+            <div class="row2">
+              <div class="field">
+                <label>模型</label>
+                <input id="in-agent-model" placeholder="provider/model" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label>思考力度</label>
+                <select id="in-agent-variant">
+                  <option value="high">高</option>
+                  <option value="max">最高</option>
+                  <option value="low">低</option>
+                  <option value="off">关</option>
+                </select>
+              </div>
+            </div>
+            <div class="btns">
+              <button id="btn-agent-toggle" class="primary">启动 Agent</button>
+              <button id="btn-agent-save" class="ghost">保存模型设置</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- 账号页 -->
+        <div id="page-account" class="hidden">
+          <section class="stage compact">
+            <p class="stage-title">账号</p>
+            <div id="login-box">
+              <div class="row2">
+                <div class="field">
+                  <label>邮箱</label>
+                  <input id="in-email" placeholder="you@example.com" spellcheck="false" />
+                </div>
+                <div class="field">
+                  <label>密码</label>
+                  <input id="in-pass" type="password" placeholder="••••••••" />
+                </div>
+              </div>
+              <div class="btns">
+                <button id="btn-login" class="primary">登录</button>
+                <button id="btn-register" class="ghost">注册</button>
+              </div>
+              <p id="account-msg" class="msg"></p>
+            </div>
+            <div id="account-info" class="hidden">
+              <div class="msg account-line" id="account-email"></div>
+              <div class="btns">
+                <button id="btn-logout" class="ghost danger">退出登录</button>
+                <button id="btn-logout-cancel" class="ghost">取消</button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <p id="status-msg" class="msg"></p>
+      </main>
+    </div>
+  </body>
+</html>

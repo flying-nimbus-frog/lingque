@@ -15,9 +15,9 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AgentPilotApns")
+    let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "LingqueApns")
     let channel = FlutterMethodChannel(
-      name: "agentpilot/apns",
+      name: "lingque/apns",
       binaryMessenger: registrar!.messenger()
     )
     apnsChannel = channel

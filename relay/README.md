@@ -20,7 +20,7 @@ RELAY_PORT=8080 .venv/bin/python main.py
 
 ```bash
 # 首次（含克隆代码 + 生成密钥 + 拉起，依赖走国内镜像）
-git clone https://github.com/flying-nimbus-frog/agentpilot.git && cd agentpilot/relay \
+git clone https://github.com/flying-nimbus-frog/lingque.git && cd lingque/relay \
   && cp .env.example .env \
   && sed -i "s/RELAY_JWT_SECRET=.*/RELAY_JWT_SECRET=$(openssl rand -hex 32)/" .env \
   && docker compose up -d --build
@@ -160,7 +160,7 @@ RELAY_PUBLIC_BASE=https://relay.zhileai.net
 2. **APNs Auth Key (.p8)**：Certificates, Identifiers & Profiles → Keys → 新建 Key →
    勾选 **Apple Push Notifications service (APNs)** → Download（**只能下载一次，妥善保存**）
 3. **Key ID**：Keys 列表点该 Key 查看
-4. 确认 App ID（如 `net.zhileai.agentpilot`）的 **Push Notifications** 能力已开启
+4. 确认 App ID（如 `net.zhileai.lingque`）的 **Push Notifications** 能力已开启
 
 ### 配置（.env）
 
@@ -168,7 +168,7 @@ RELAY_PUBLIC_BASE=https://relay.zhileai.net
 RELAY_APNS_KEY_PATH=/opt/lingque/relay/AuthKey_XXXXXXXXXX.p8
 RELAY_APNS_KEY_ID=XXXXXXXXXX          # Key ID
 RELAY_APNS_TEAM_ID=XXXXXXXXXX         # Team ID
-RELAY_APNS_TOPIC=net.zhileai.agentpilot  # App Bundle ID
+RELAY_APNS_TOPIC=net.zhileai.lingque  # App Bundle ID
 RELAY_APNS_URL=https://api.push.apple.com
 ```
 

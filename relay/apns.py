@@ -16,7 +16,7 @@ log = logging.getLogger("relay.apns")
 KEY_PATH = os.environ.get("RELAY_APNS_KEY_PATH", "")
 KEY_ID = os.environ.get("RELAY_APNS_KEY_ID", "")
 TEAM_ID = os.environ.get("RELAY_APNS_TEAM_ID", "")
-TOPIC = os.environ.get("RELAY_APNS_TOPIC", "net.zhileai.agentpilot")
+TOPIC = os.environ.get("RELAY_APNS_TOPIC", "net.zhileai.lingque")
 # 生产环境 api.push.apple.com；沙盒 api.sandbox.push.apple.com
 APNS_URL = os.environ.get("RELAY_APNS_URL", "https://api.push.apple.com")
 

@@ -1,4 +1,4 @@
-# AgentPilot · 手机遥控电脑上的 AI Agent
+# Lingque · 手机遥控电脑上的 AI Agent
 
 > 在手机上指挥电脑上的 AI Agent 干活。账号体系 + 云端中继：装好桌面端和手机端，登录同一个账号，手机就能看到你的电脑、下发任务、审批权限、实时查看进度——任何网络环境可用，不限局域网。
 
@@ -32,7 +32,7 @@
 ### 方式二：自托管中继（Docker 一条命令）
 
 ```bash
-git clone https://github.com/flying-nimbus-frog/agentpilot.git && cd agentpilot/relay \
+git clone https://github.com/flying-nimbus-frog/lingque.git && cd lingque/relay \
   && echo "RELAY_JWT_SECRET=$(openssl rand -hex 32)" > .env \
   && docker compose up -d --build
 ```
@@ -72,7 +72,7 @@ git clone https://github.com/flying-nimbus-frog/agentpilot.git && cd agentpilot/
 ## 📂 目录结构
 
 ```
-agentpilot/
+lingque/
 ├── relay/       # 云端中继服务器（含 Docker 部署）
 ├── desktop/     # 桌面端应用（Tauri）
 ├── mobile/      # 手机端应用（Flutter）

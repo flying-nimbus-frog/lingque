@@ -35,7 +35,7 @@ services:
       RELAY_APNS_KEY_PATH: ${RELAY_APNS_KEY_PATH:-}
       RELAY_APNS_KEY_ID: ${RELAY_APNS_KEY_ID:-}
       RELAY_APNS_TEAM_ID: ${RELAY_APNS_TEAM_ID:-}
-      RELAY_APNS_TOPIC: ${RELAY_APNS_TOPIC:-net.zhileai.agentpilot}
+      RELAY_APNS_TOPIC: ${RELAY_APNS_TOPIC:-net.zhileai.lingque}
       RELAY_APNS_URL: ${RELAY_APNS_URL:-https://api.push.apple.com}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]

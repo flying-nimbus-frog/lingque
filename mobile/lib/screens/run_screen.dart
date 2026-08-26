@@ -57,6 +57,8 @@ class _RunScreenState extends State<RunScreen> {
   bool _dirStale = false; // 展示目录 ≠ 引擎真实目录时置位（新建会话前需先切换）
   bool _agentRunning = false;
   String _engine = '';
+  String _selectedModel = ''; // 当前选中 "providerID/modelID"
+  List<Map<String, dynamic>> _models = []; // 可用模型列表
 
   // 会话（发送目标）
   List<Session> _sessions = [];
@@ -130,6 +132,15 @@ class _RunScreenState extends State<RunScreen> {
           _engine = d['engine'] as String? ?? '';
         });
       }
+      // 可用模型列表（模型选择器用）
+      try {
+        final rm = await widget.app.cmd(device.id, 'GET', '/agent/models');
+        if (rm.ok && rm.data is List) {
+          setState(() {
+            _models = (rm.data as List).cast<Map<String, dynamic>>();
+          });
+        }
+      } catch (_) {}
       // 会话列表（发送目标 + 运行状态定位）
       final rl = await widget.app.cmd(device.id, 'GET', '/session');
       if (rl.ok && rl.data is List) {
@@ -482,12 +493,19 @@ class _RunScreenState extends State<RunScreen> {
       _trim();
     });
     _scrollToBottom();
-    final r = await widget.app
-        .cmd(device.id, 'POST', '/session/${session.id}/prompt_async', {
+    final body = <String, dynamic>{
       'parts': [
         {'type': 'text', 'text': text}
-      ]
-    });
+      ],
+    };
+    if (_selectedModel.isNotEmpty) {
+      final parts = _selectedModel.split('/');
+      if (parts.length == 2) {
+        body['model'] = {'providerID': parts[0], 'modelID': parts[1]};
+      }
+    }
+    final r = await widget.app
+        .cmd(device.id, 'POST', '/session/${session.id}/prompt_async', body);
     if (!r.ok && mounted) {
       setState(() {
         _items.removeWhere((x) => x.id == key);
@@ -765,6 +783,40 @@ class _RunScreenState extends State<RunScreen> {
                               style: TextStyle(
                                   fontSize: 11, color: Colors.orange)),
                       ],
+                      if (_models.isNotEmpty)
+                        PopupMenuButton<String>(
+                          onSelected: (v) =>
+                              setState(() => _selectedModel = v),
+                          itemBuilder: (_) => _models.map((m) {
+                            final pid = m['providerID'] ?? '';
+                            final mid = m['modelID'] ?? '';
+                            final name = m['name'] ?? mid;
+                            return PopupMenuItem(
+                              value: '$pid/$mid',
+                              child: Text('$name ($pid)',
+                                  style: const TextStyle(fontSize: 12)),
+                            );
+                          }).toList(),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  _selectedModel.isEmpty
+                                      ? '选模型'
+                                      : _selectedModel.split('/').last,
+                                  style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Color(0xFF1F6FEB)),
+                                ),
+                                const Icon(Icons.arrow_drop_down,
+                                    size: 14, color: Color(0xFF1F6FEB)),
+                              ],
+                            ),
+                          ),
+                        ),
                       if (device != null && !device.online)
                         const Text(' 设备离线',
                             style: TextStyle(

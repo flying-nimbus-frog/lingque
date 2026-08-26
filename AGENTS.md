@@ -26,3 +26,90 @@
 - 配对标准方向：电脑出码 → 手机「设备」页点「配对」输码（按设备 ID 配对接口）；「添加设备」（反向出码）是废弃路径，勿引导。
 - 聊天发送必须乐观回显（用户消息本地先上屏），不得等电脑回推。
 - WebSocket 必须带看门狗（22s 无消息自动重连），避免 iOS 后台挂起后指令干等。
+
+## 部署与运行环境
+
+### 桌面端（Tauri）
+
+| 项目 | 值 |
+|------|-----|
+| App 路径 | `/Applications/AgentPilot.app` |
+| 二进制 | `/Applications/AgentPilot.app/Contents/MacOS/desktop` |
+| Bundle ID | `net.zhileai.ocremote` |
+| 配置文件 | `~/Library/Application Support/net.zhileai.ocremote/config.json` |
+| 源码 | `desktop/src-tauri/` |
+| 构建 | `cd desktop && npm run build && cd src-tauri && cargo build --release` |
+| 安装 | `rm -f /Applications/AgentPilot.app/Contents/MacOS/desktop && cp target/release/desktop /Applications/AgentPilot.app/Contents/MacOS/desktop` |
+| 重启 | `pkill -f AgentPilot && open /Applications/AgentPilot.app` |
+| Xcode Team | `6UMHQGZ6C6` |
+| 证书 | `Apple Development: 2857824134@qq.com`（免费，7天有效） |
+
+配置文件关键字段：
+```json
+{
+  "relay_url": "https://relay.zhileai.net",
+  "email": "...",
+  "token": "JWT...",
+  "device_token": "dt_...",
+  "opencode_model": "",
+  "opencode_variant": "high",
+  "agent_dir": "/Users/xiaopeng/PycharmProjects"
+}
+```
+
+### opencode serve
+
+| 项目 | 值 |
+|------|-----|
+| 路径 | `~/.bun/bin/opencode` |
+| 端口 | `4097`（固定，桌面端启动时自动拉起） |
+| 密码 | 动态生成，格式 `oc-remote-{timestamp}` |
+| 获取密码 | `ps eww $(pgrep -f "opencode serve") \| grep OPENCODE_SERVER_PASSWORD` |
+| 测试 API | `curl -u "opencode:<密码>" http://127.0.0.1:4097/global/health` |
+| 模型列表 | `curl -u "opencode:<密码>" http://127.0.0.1:4097/provider` |
+
+### Relay 中继
+
+| 项目 | 值 |
+|------|-----|
+| 生产环境 | `https://relay.zhileai.net`（桌面端/手机端默认连接） |
+| 本地测试 | `cd relay && python3 main.py`（端口 8011，需设环境变量） |
+| 本地日志 | `/tmp/lq_relay_local.log`、`/tmp/lq_relay_local2.log` |
+| 健康检查 | `curl http://127.0.0.1:8011/health` |
+
+### 手机端（Flutter iOS）
+
+| 项目 | 值 |
+|------|-----|
+| Bundle ID | `net.zhileai.lingque` |
+| 源码 | `mobile/` |
+| 构建 | `cd mobile && flutter clean && flutter pub get && flutter build ios --release` |
+| 安装 | `xcrun devicectl device install app --device 9C393A20-05E0-5B46-9CF9-05BC753C2711 build/ios/iphoneos/Runner.app` |
+| Device UUID | `9C393A20-05E0-5B46-9CF9-05BC753C2711`（iPhone 16） |
+| analyze | `cd mobile && flutter analyze`（必须零问题再构建） |
+
+**构建注意：** `ios/Runner/Runner.entitlements` 中 `aps-environment` 与免费证书不兼容，构建前需临时移除，构建后恢复：
+```bash
+# 构建前
+cat > ios/Runner/Runner.entitlements << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict></dict></plist>
+EOF
+flutter build ios --release
+# 构建后恢复
+cat > ios/Runner/Runner.entitlements << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>aps-environment</key><string>development</string>
+</dict></plist>
+EOF
+```
+
+### 调试技巧
+
+- **查看桌面端日志：** 从终端启动可看 stderr：`/Applications/AgentPilot.app/Contents/MacOS/desktop 2>&1`
+- **手机发消息报"出错 opencode"：** 检查 `config.json` 中 `opencode_model` 是否为空；不为空时桌面端 `engine.rs:opencode_request()` 会尝试注入模型，若 provider 不存在则 opencode 报 `session.error`
+- **模型列表不显示：** 手机端 `_load()` 调用 `GET /agent/models` → relay → 桌面端 → opencode `/provider`，任一环节断开都会导致 `_models` 为空
+- **手机上出现多个同名 app：** 不同签名身份导致 iOS 视为不同 app，需手动删除多余的

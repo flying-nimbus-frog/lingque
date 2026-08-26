@@ -439,8 +439,13 @@ async fn opencode_request(
     }
     // 指定模型/思考力度：在 prompt 请求中注入 model 对象，避免使用 opencode 默认模型
     // opencode 的 model 字段需要对象格式 {providerID, modelID, variant?}
+    // 注意：旧默认值 "deepseek/deepseek-v4-flash" 拆分后 providerID="deepseek" 不存在于 opencode，
+    // 需要跳过注入，让 opencode 使用自身配置的默认模型。
     let mut body = body;
-    if !forced_model.is_empty() && path.ends_with("/prompt_async") {
+    if !forced_model.is_empty()
+        && forced_model != "deepseek/deepseek-v4-flash"
+        && path.ends_with("/prompt_async")
+    {
         let (provider, model_id) = match forced_model.split_once('/') {
             Some((p, m)) => (p.to_string(), m.to_string()),
             None => ("deepseek".to_string(), forced_model.clone()),
@@ -519,6 +524,22 @@ async fn custom_command(
         let perms = PENDING_PERMS.lock().unwrap().clone();
         return Ok(json!({"permissions": perms}));
     }
+    // 可用模型列表（手机端模型选择器用）
+    if m == "GET" && path == "/agent/models" {
+        eprintln!("[engine] 📋 收到 /agent/models 请求");
+        let mut oc = opencode.lock().await;
+        if !oc.running() {
+            eprintln!("[engine] ❌ /agent/models: opencode 未启动");
+            return Err("opencode 未启动".into());
+        }
+        let r = oc.request("GET", "/provider", None).await?;
+        // request() 返回 {"ok": true, "data": {...}}，需取 data 才是 /provider 响应本体
+        let provider = r.get("data").unwrap_or(&Value::Null);
+        let models = extract_models(provider);
+        let count = models.as_array().map(|a| a.len()).unwrap_or(0);
+        eprintln!("[engine] ✅ /agent/models: 返回 {count} 个模型");
+        return Ok(models);
+    }
     // 切换工作目录（手机端目录浏览器选择后调用）
     if m == "POST" && path == "/agent/dir" {
         let dir = body
@@ -549,6 +570,38 @@ async fn custom_command(
 
 fn home_dir() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".into())
+}
+
+/// 从 opencode /provider 响应中提取扁平模型列表
+/// 只返回 api（内置）和 env（本地 key）类型的 provider，过滤 custom（第三方聚合）
+/// 输入: {"all": [{"id": "hpc-ai", "source": "custom", "models": {...}}]}
+/// 输出: [{"providerID": "opencode-go", "modelID": "deepseek-v4-flash", "name": "DeepSeek V4 Flash"}]
+fn extract_models(provider_resp: &Value) -> Value {
+    let mut models: Vec<Value> = Vec::new();
+    if let Some(all) = provider_resp.get("all").and_then(|a| a.as_array()) {
+        for provider in all {
+            let pid = provider.get("id").and_then(|i| i.as_str()).unwrap_or("");
+            let source = provider.get("source").and_then(|s| s.as_str()).unwrap_or("");
+            // 只保留内置和本地 key 类型的 provider
+            if source != "api" && source != "env" {
+                continue;
+            }
+            if let Some(obj) = provider.get("models").and_then(|m| m.as_object()) {
+                for (mid, minfo) in obj {
+                    let name = minfo
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or(mid);
+                    models.push(json!({
+                        "providerID": pid,
+                        "modelID": mid,
+                        "name": name,
+                    }));
+                }
+            }
+        }
+    }
+    Value::Array(models)
 }
 
 /// 列出目录下的子目录（不含文件），按名称排序

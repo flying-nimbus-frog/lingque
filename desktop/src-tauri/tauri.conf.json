@@ -31,6 +31,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "macOS": {
+      "signingIdentity": "78C0E1C41071149728B0D82D9F9B89A589FB2A7D"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

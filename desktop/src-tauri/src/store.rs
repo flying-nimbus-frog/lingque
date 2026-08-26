@@ -25,7 +25,7 @@ pub struct Settings {
 }
 
 fn default_model() -> String {
-    "deepseek/deepseek-v4-flash".to_string()
+    String::new()
 }
 
 fn default_variant() -> String {

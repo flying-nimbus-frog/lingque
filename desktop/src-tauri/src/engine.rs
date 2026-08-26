@@ -1,0 +1,584 @@
+use crate::agent::OpenCodeAgent;
+use crate::relay;
+use crate::store::Store;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::future::Future;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, Mutex};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+/// 最近收到的待审批权限事件缓存（手机端错过提醒后可通过 /agent/permissions 补授权）
+static PENDING_PERMS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+/// 与中继连接的真实状态（唯一真源：UI 的「设备 · 在线/离线」只读它）
+pub static ONLINE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// 已完成自动命名的会话（避免反复 PATCH）
+static TITLED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+/// 从用户首条消息提取会话标题（首行前 16 字）
+fn auto_title(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or("").trim();
+    let n = line.chars().count();
+    let mut title: String = line.chars().take(16).collect();
+    if n > 16 {
+        title.push('…');
+    }
+    if title.trim().is_empty() {
+        title = "手机新会话".into();
+    }
+    title
+}
+
+/// 首次消息到达时，把默认标题（手机新会话等）替换为消息摘要
+async fn maybe_auto_title(
+    opencode: &Arc<Mutex<OpenCodeAgent>>,
+    sid: &str,
+    text: &str,
+    forced_model: String,
+    forced_variant: String,
+) {
+    if sid.is_empty() || text.trim().is_empty() {
+        return;
+    }
+    {
+        let mut titled = TITLED.lock().unwrap();
+        if titled.contains(sid) {
+            return;
+        }
+        titled.insert(sid.to_string());
+    }
+    // 查当前标题是否为默认值
+    let Ok(list) = opencode_request(opencode, "GET", "/session", None, forced_model.clone(), forced_variant.clone()).await else {
+        return;
+    };
+    let is_default = list
+        .as_array()
+        .map(|arr| {
+            arr.iter().any(|s| {
+                s.get("id").and_then(|i| i.as_str()) == Some(sid)
+                    && {
+                        let t = s.get("title").and_then(|t| t.as_str()).unwrap_or("");
+                        t.is_empty() || t == "手机新会话" || t == "未命名会话"
+                    }
+            })
+        })
+        .unwrap_or(false);
+    if is_default {
+        let title = auto_title(text);
+        let path = format!("/session/{sid}");
+        let _ = opencode_request(
+            opencode,
+            "PATCH",
+            &path,
+            Some(json!({"title": title})),
+            forced_model,
+            forced_variant,
+        )
+        .await;
+    }
+}
+
+type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type WsSink = futures_util::stream::SplitSink<WsStream, WsMessage>;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCodeAgent>>) {
+    // opencode SSE 事件 → 中继
+    let (agent_tx, mut agent_rx) = mpsc::unbounded_channel::<Value>();
+    let opencode_sse = Arc::clone(&opencode);
+    let _sse_fwd = tokio::spawn(async move {
+        loop {
+            let (port, password) = {
+                let a = opencode_sse.lock().await;
+                (a.port, a.password().to_string())
+            };
+            OpenCodeAgent::stream_events(port, password, agent_tx.clone()).await;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    });
+    let mut last_pair_poll = 0u64;
+    let mut ws_sink: Option<WsSink> = None;
+    let mut ws_reader: Option<mpsc::Receiver<Value>> = None;
+    let mut ping_interval: Option<tokio::time::Interval> = None;
+    loop {
+        let s = store.get();
+        let base = s.http_base();
+
+        // ---------- 配对阶段 ----------
+        if !s.paired() && !s.pending_token.is_empty() && !s.pending_id.is_empty() {
+            if now_secs().saturating_sub(last_pair_poll) >= 3 {
+                last_pair_poll = now_secs();
+                match relay::pair_status(&base, &s.pending_id, &s.pending_token).await {
+                    Ok(ps) if ps.status == "active" => {
+                        if let Some(dt) = ps.device_token {
+                            eprintln!("[engine] 配对成功，设备已激活");
+                            store.update(|cfg| {
+                                cfg.device_token = dt;
+                                cfg.pending_id.clear();
+                                cfg.pending_token.clear();
+                            });
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        if e.contains("过期") {
+                            eprintln!("[engine] 配对码已过期: {e}，请重新注册设备");
+                            store.update(|cfg| {
+                                cfg.pending_id.clear();
+                                cfg.pending_token.clear();
+                            });
+                        }
+                    }
+                }
+            }
+            emit_status(&app, &store, &opencode).await;
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            continue;
+        }
+
+        // ---------- 设备在线阶段 ----------
+        if s.paired() {
+            // 断线时丢弃积压事件，防止内存膨胀
+            if ws_sink.is_none() {
+                while agent_rx.try_recv().is_ok() {}
+                let url = format!("{}/ws/device?token={}", s.ws_base(), s.device_token);
+                eprintln!("[engine] 尝试连接中继: {}", &url[..60.min(url.len())]);
+                match tokio_tungstenite::connect_async(&url).await {
+                    Ok((sock, _)) => {
+                        eprintln!("[engine] WS 已建立");
+                        let (sink, stream) = sock.split();
+                        ws_sink = Some(sink);
+                        // 读循环：中继 → 通道（忽略 Ping/Pong 等协议帧，仅 Text 转发）
+                        let (tx_read, rx_read) = mpsc::channel::<Value>(64);
+                        tokio::spawn(async move {
+                            let mut stream = stream;
+                            loop {
+                                match stream.next().await {
+                                    Some(Ok(WsMessage::Text(t))) => {
+                                        if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                                            if tx_read.send(v).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(_)) => {} // 协议帧（Ping/Pong/Binary），忽略
+                                    _ => break,      // 关闭或错误
+                                }
+                            }
+                        });
+                        ws_reader = Some(rx_read);
+                        ping_interval = Some(tokio::time::interval(std::time::Duration::from_secs(25)));
+                        eprintln!("[engine] 🟢 已连接中继");
+                        ONLINE.store(true, Ordering::Relaxed);
+                        emit_status(&app, &store, &opencode).await;
+                    }
+                    Err(e) => {
+                        eprintln!("[engine] WS 连接失败: {e}");
+                        eprintln!("[engine] 🔴 中继连接失败: {e}");
+                        ONLINE.store(false, Ordering::Relaxed);
+                        emit_status(&app, &store, &opencode).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        continue;
+                    }
+                }
+            }
+
+            let mut disconnected = false;
+            if let Some(sink) = ws_sink.as_mut() {
+                let recv_relay: std::pin::Pin<Box<dyn Future<Output = Option<Value>> + Send>> =
+                    match ws_reader.as_mut() {
+                        Some(rx) => Box::pin(rx.recv()),
+                        None => Box::pin(std::future::ready(None)),
+                    };
+                let recv_agent: std::pin::Pin<Box<dyn Future<Output = Option<Value>> + Send>> =
+                    Box::pin(agent_rx.recv());
+                                let ping_fut: std::pin::Pin<Box<dyn Future<Output = bool> + Send>> =
+                    match ping_interval.as_mut() {
+                        Some(iv) => Box::pin(async move {
+                            iv.tick().await;
+                            true
+                        }),
+                        None => Box::pin(std::future::pending()),
+                    };
+                tokio::select! {
+                    msg = recv_relay => {
+                        match msg {
+                            Some(v) => handle_relay_msg(sink, &v, &opencode, &store).await,
+                            None => disconnected = true,
+                        }
+                    }
+                    ev = recv_agent => {
+                        if let Some(ev) = ev {
+                            // 桌面端活动页实时显示
+                            let _ = app.emit("agent-event", &ev);
+                            // 缓存待审批权限：手机端错过提醒后可通过 /agent/permissions 补授权
+                            let et = ev.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                            if et == "permission.asked" {
+                                let sid = ev.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null);
+                                let pid = ev.pointer("/properties/id").cloned().unwrap_or(Value::Null);
+                                let mut perms = PENDING_PERMS.lock().unwrap();
+                                perms.retain(|p| {
+                                    p.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null) != sid
+                                        || p.pointer("/properties/id").cloned().unwrap_or(Value::Null) != pid
+                                });
+                                perms.push(ev.clone());
+                                if perms.len() > 10 {
+                                    perms.remove(0);
+                                }
+                            } else if et == "permission.replied" {
+                                let pid = ev.pointer("/properties/id").cloned().unwrap_or(Value::Null);
+                                let mut perms = PENDING_PERMS.lock().unwrap();
+                                perms.retain(|p| {
+                                    p.pointer("/properties/id").cloned().unwrap_or(Value::Null) != pid
+                                });
+                            } else if et == "session.idle" || et == "session.error" {
+                                let sid = ev.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null);
+                                let mut perms = PENDING_PERMS.lock().unwrap();
+                                perms.retain(|p| {
+                                    p.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null) != sid
+                                });
+                            }
+                            // 按协议包装后转发（中继只认 {"type":"event","event":<原始事件>}）
+                            let wrapped = json!({"type": "event", "event": ev});
+                            let _ = sink.send(WsMessage::Text(serde_json::to_string(&wrapped).unwrap())).await;
+                        }
+                    }
+                    _ = ping_fut => {
+                        let _ = sink.send(WsMessage::Text(r#"{"type":"ping"}"#.into())).await;
+                    }
+                }
+            }
+
+            if disconnected {
+                eprintln!("[engine] 🔌 中继连接断开，重连中…");
+                ws_sink = None;
+                ws_reader = None;
+                ping_interval = None;
+                ONLINE.store(false, Ordering::Relaxed);
+                emit_status(&app, &store, &opencode).await;
+            }
+            // 无睡眠：select! 本身会挂起等待事件，保证流式事件零节流
+            continue;
+        }
+
+        // ---------- 未登录/未注册 ----------
+        // 连接清理：解绑后放开旧连接，避免状态残留
+        if ws_sink.is_some() {
+            ws_sink = None;
+            ws_reader = None;
+            ping_interval = None;
+            ONLINE.store(false, Ordering::Relaxed);
+            emit_status(&app, &store, &opencode).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+}
+
+async fn handle_relay_msg(
+    sink: &mut WsSink,
+    msg: &Value,
+    opencode: &Arc<Mutex<OpenCodeAgent>>,
+    store: &Arc<Store>,
+) {
+    let t = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match t {
+        "ping" => {
+            let _ = sink
+                .send(WsMessage::Text(r#"{"type":"pong"}"#.into()))
+                .await;
+        }
+        "cmd" => {
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            let inner = msg.get("cmd").cloned().unwrap_or(Value::Null);
+            let method = inner
+                .get("method")
+                .and_then(|m| m.as_str())
+                .unwrap_or("GET")
+                .to_string();
+            let path = inner
+                .get("path")
+                .and_then(|p| p.as_str())
+                .unwrap_or("/")
+                .to_string();
+            let body = inner.get("body").cloned();
+            let path_clean = path.split('?').next().unwrap_or(&path).to_string();
+            eprintln!("[engine] 📨 收到指令 {method} {path_clean}");
+
+            let opencode_c = Arc::clone(opencode);
+            let store_c = Arc::clone(store);
+            let id_task = id.clone();
+            let method_task = method.clone();
+            let path_task = path_clean.clone();
+            let path_full = path.clone();
+            let start = std::time::Instant::now();
+            let reply = tokio::spawn(async move {
+                let id = id_task;
+                // 桌面端自定义指令（目录浏览/工作目录切换/引擎状态），不转发给 opencode
+                // 注意：/dir 需要带 query 的完整路径（query 含目标目录）
+                let data: Result<Value, String> = if path_task.starts_with("/dir")
+                    || path_task.starts_with("/agent/")
+                {
+                    custom_command(&opencode_c, &method_task, &path_full, body, &store_c).await
+                } else {
+                    // 首次消息自动命名会话（手机端不用手动起名）
+                    if path_task.ends_with("/prompt_async") {
+                        let sid = path_task
+                            .trim_start_matches("/session/")
+                            .trim_end_matches("/prompt_async");
+                        let text = body
+                            .as_ref()
+                            .and_then(|b| b.get("parts"))
+                            .and_then(|p| p.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|p| p.get("text"))
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let s = store_c.get();
+                        maybe_auto_title(
+                            &opencode_c,
+                            sid,
+                            &text,
+                            s.opencode_model.clone(),
+                            s.opencode_variant.clone(),
+                        )
+                        .await;
+                    }
+                    let s = store_c.get();
+                    opencode_request(
+                        &opencode_c,
+                        &method_task,
+                        &path_task,
+                        body,
+                        s.opencode_model.clone(),
+                        s.opencode_variant.clone(),
+                    )
+                    .await
+                };
+                let mut out = json!({"type": "cmd.result", "id": id});
+                match data {
+                    Ok(d) => {
+                        out["ok"] = Value::Bool(true);
+                        out["data"] = d;
+                    }
+                    Err(e) => {
+                        out["ok"] = Value::Bool(false);
+                        out["error"] = Value::String(e);
+                    }
+                }
+                out
+            })
+            .await
+            .unwrap_or(json!({"type": "cmd.result", "id": id, "ok": false, "error": "内部错误"}));
+            let elapsed = start.elapsed().as_millis();
+            let ok = reply.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
+            let err = reply
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("");
+            if ok {
+                eprintln!("[engine] ✅ 指令完成 {method} {path_clean} ({elapsed}ms)");
+            } else {
+                eprintln!("[engine] ❌ 指令失败 {method} {path_clean}: {err}");
+            }
+            eprintln!("[engine] cmd {method} {path_clean} -> ok={ok} ({elapsed}ms) {err}");
+            let _ = sink
+                .send(WsMessage::Text(serde_json::to_string(&reply).unwrap()))
+                .await;
+        }
+        _ => {}
+    }
+}
+
+pub async fn emit_status(
+    app: &AppHandle,
+    store: &Store,
+    opencode: &Mutex<OpenCodeAgent>,
+) {
+    let s = store.get();
+    let mut oc = opencode.lock().await;
+    let oc_running = oc.running();
+    drop(oc);
+    let _ = app.emit(
+        "engine-status",
+        json!({
+            "loggedIn": !s.token.is_empty(),
+            "paired": s.paired(),
+            "pending": !s.pending_token.is_empty(),
+            "online": ONLINE.load(std::sync::atomic::Ordering::Relaxed),
+            "agentRunning": oc_running,
+            "agentModel": "opencode",
+        }),
+    );
+}
+
+/// 指令转发到嵌入的 opencode 引擎
+async fn opencode_request(
+    opencode: &Mutex<OpenCodeAgent>,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    forced_model: String,
+    forced_variant: String,
+) -> Result<Value, String> {
+    let mut oc = opencode.lock().await;
+    if !oc.running() {
+        return Err("opencode 未启动".into());
+    }
+    // 指定模型/思考力度：在 prompt 请求中注入 model 对象，避免使用 opencode 默认模型
+    // opencode 的 model 字段需要对象格式 {providerID, modelID, variant?}
+    let mut body = body;
+    if !forced_model.is_empty() && path.ends_with("/prompt_async") {
+        let (provider, model_id) = match forced_model.split_once('/') {
+            Some((p, m)) => (p.to_string(), m.to_string()),
+            None => ("deepseek".to_string(), forced_model.clone()),
+        };
+        let mut model_obj = json!({"providerID": provider, "modelID": model_id});
+        // 思考力度透传：off / low / high / max（对应 deepseek-v4-flash 的 reasoning effort，off 关闭思考）
+        let v = forced_variant.trim();
+        if !v.is_empty() && v != "默认" {
+            model_obj["variant"] = Value::String(v.to_string());
+        }
+        if let Some(b) = body.as_mut() {
+            if b.get("model").is_none() {
+                b["model"] = model_obj;
+            }
+        } else {
+            body = Some(json!({"model": model_obj}));
+        }
+    }
+    let r = oc.request(method, path, body).await?;
+    if r.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) {
+        Ok(r.get("data").cloned().unwrap_or(Value::Null))
+    } else {
+        Err(r
+            .get("error")
+            .and_then(|e| e.as_str())
+            .unwrap_or("opencode 指令失败")
+            .to_string())
+    }
+}
+
+/// 桌面端自定义指令（不转发给 opencode）：
+/// - GET  /dir?path=<url编码的绝对路径>  → 列出子目录 {path, parent, dirs:[{name,path}]}
+/// - GET  /agent/status                  → {engine, dir, model, running}
+/// - GET  /agent/permissions             → 待审批权限缓存（补授权用）
+/// - POST /agent/dir {dir}               → 切换工作目录并重启引擎
+async fn custom_command(
+    opencode: &Arc<Mutex<OpenCodeAgent>>,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    store: &Arc<Store>,
+) -> Result<Value, String> {
+    let m = method.to_uppercase();
+    let m = m.as_str();
+    // 目录浏览
+    if m == "GET" && path.starts_with("/dir") {
+        let query = path.split('?').nth(1).unwrap_or("");
+        let raw = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("path="))
+            .unwrap_or("");
+        let decoded = if raw.is_empty() {
+            home_dir()
+        } else {
+            urlencoding::decode(raw)
+                .map_err(|_| "路径解码失败".to_string())?
+                .to_string()
+        };
+        return list_dir(&decoded);
+    }
+    // 引擎状态（手机端「运行」页用）
+    if m == "GET" && path == "/agent/status" {
+        let s = store.get();
+        let mut oc = opencode.lock().await;
+        let running = oc.running();
+        drop(oc);
+        return Ok(json!({
+            "engine": "opencode",
+            "dir": s.agent_dir,
+            "model": "opencode",
+            "running": running,
+        }));
+    }
+    // 待审批权限缓存（手机端错过提醒后补授权用）
+    if m == "GET" && path == "/agent/permissions" {
+        let perms = PENDING_PERMS.lock().unwrap().clone();
+        return Ok(json!({"permissions": perms}));
+    }
+    // 切换工作目录（手机端目录浏览器选择后调用）
+    if m == "POST" && path == "/agent/dir" {
+        let dir = body
+            .as_ref()
+            .and_then(|b| b.get("dir"))
+            .and_then(|d| d.as_str())
+            .ok_or("缺少 dir 参数")?
+            .to_string();
+        if dir.is_empty() {
+            return Err("目录不能为空".into());
+        }
+        if !std::path::Path::new(&dir).is_dir() {
+            return Err(format!("目录不存在: {dir}"));
+        }
+        store.update(|cfg| cfg.agent_dir = dir.clone());
+        let mut oc = opencode.lock().await;
+        oc.stop().await;
+        let r = oc.start(&dir).await;
+        drop(oc);
+        if let Err(e) = r {
+            return Err(format!("目录已保存，但引擎重启失败: {e}"));
+        }
+        eprintln!("[engine] 📂 工作目录已切换: {dir}");
+        return Ok(json!({"dir": dir}));
+    }
+    Err(format!("未知指令: {m} {path}"))
+}
+
+fn home_dir() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+}
+
+/// 列出目录下的子目录（不含文件），按名称排序
+fn list_dir(dir: &str) -> Result<Value, String> {
+    let p = std::path::Path::new(dir);
+    if !p.is_dir() {
+        return Err(format!("目录不存在: {dir}"));
+    }
+    let mut dirs: Vec<Value> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for entry in rd.flatten() {
+            let ft = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(_) => continue,
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let path = entry.path().to_string_lossy().to_string();
+            dirs.push(json!({"name": name, "path": path}));
+            if dirs.len() >= 300 {
+                break;
+            }
+        }
+        dirs.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    }
+    let parent = p
+        .parent()
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Ok(json!({"path": dir, "parent": parent, "dirs": dirs}))
+}

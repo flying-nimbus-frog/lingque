@@ -1,0 +1,139 @@
+use serde::Deserialize;
+use serde_json::json;
+
+#[derive(Debug, Deserialize)]
+pub struct LoginResp {
+    pub token: String,
+    pub user: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RegisterDeviceResp {
+    #[serde(rename = "pendingID")]
+    pub pending_id: String,
+    #[serde(rename = "pendingToken")]
+    pub pending_token: String,
+    #[serde(rename = "pairingCode")]
+    pub pairing_code: String,
+    #[serde(rename = "expiresIn")]
+    pub expires_in: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairStatus {
+    pub status: String,
+    #[serde(default)]
+    pub device_token: Option<String>,
+}
+
+pub async fn login(base: &str, email: &str, password: &str) -> Result<LoginResp, String> {
+    let url = format!("{}/api/login", base);
+    let client = reqwest::Client::new();
+    let res = client
+        .post(&url)
+        .json(&json!({"email": email, "password": password}))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let msg = body.get("detail").and_then(|d| d.as_str()).unwrap_or("登录失败");
+        return Err(msg.to_string());
+    }
+    serde_json::from_value(body).map_err(|e| e.to_string())
+}
+
+pub async fn register(base: &str, email: &str, password: &str) -> Result<LoginResp, String> {
+    let url = format!("{}/api/register", base);
+    let client = reqwest::Client::new();
+    let res = client
+        .post(&url)
+        .json(&json!({"email": email, "password": password}))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let msg = body
+            .get("detail")
+            .and_then(|d| d.as_str())
+            .unwrap_or("注册失败");
+        return Err(msg.to_string());
+    }
+    serde_json::from_value(body).map_err(|e| e.to_string())
+}
+
+pub async fn register_device(
+    base: &str,
+    token: &str,
+    name: &str,
+    device_id: &str,
+) -> Result<RegisterDeviceResp, String> {
+    let url = format!("{}/api/devices", base);
+    let client = reqwest::Client::new();
+    let mut payload = serde_json::Map::new();
+    payload.insert("name".to_string(), json!(name));
+    if !device_id.is_empty() {
+        payload.insert("deviceID".to_string(), json!(device_id));
+    }
+    let res = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(&serde_json::Value::Object(payload))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let msg = body
+            .get("detail")
+            .and_then(|d| d.as_str())
+            .unwrap_or("设备注册失败");
+        return Err(msg.to_string());
+    }
+    serde_json::from_value(body).map_err(|e| e.to_string())
+}
+
+/// 退出登录时同步删除中继上的设备记录，释放免费额度。
+/// 失败（设备在线/记录不存在/网络异常）时由调用方忽略，仅清本地。
+pub async fn delete_device(base: &str, token: &str, device_id: &str) -> Result<(), String> {
+    let url = format!("{}/api/devices/{}", base, device_id);
+    let client = reqwest::Client::new();
+    let res = client
+        .delete(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("HTTP {}", res.status()))
+    }
+}
+
+pub async fn pair_status(base: &str, device_id: &str, pending_token: &str) -> Result<PairStatus, String> {
+    let url = format!(
+        "{}/api/devices/{}/status?token={}",
+        base, device_id, pending_token
+    );
+    let client = reqwest::Client::new();
+    let res = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    let status = res.status();
+    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    if status == 404 || status == 410 {
+        let msg = body
+            .get("detail")
+            .and_then(|d| d.as_str())
+            .unwrap_or("配对请求失效");
+        return Err(msg.to_string());
+    }
+    if !status.is_success() {
+        return Err("查询配对状态失败".into());
+    }
+    serde_json::from_value(body).map_err(|e| e.to_string())
+}

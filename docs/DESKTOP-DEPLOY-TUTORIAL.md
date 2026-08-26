@@ -27,7 +27,7 @@ EOF
 
 ```bash
 git clone https://github.com/flying-nimbus-frog/lingque.git
-cd opencode-phone-prototype/desktop
+cd lingque/desktop
 npm install          # 前端依赖（npm 国内源慢可加 --registry=https://registry.npmmirror.com）
 
 # 开发模式运行（调试用，窗口直接弹出）

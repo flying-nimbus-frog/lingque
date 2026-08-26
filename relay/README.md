@@ -165,7 +165,7 @@ RELAY_PUBLIC_BASE=https://relay.zhileai.net
 ### 配置（.env）
 
 ```
-RELAY_APNS_KEY_PATH=/opt/opencode-phone-prototype/relay/AuthKey_XXXXXXXXXX.p8
+RELAY_APNS_KEY_PATH=/opt/lingque/relay/AuthKey_XXXXXXXXXX.p8
 RELAY_APNS_KEY_ID=XXXXXXXXXX          # Key ID
 RELAY_APNS_TEAM_ID=XXXXXXXXXX         # Team ID
 RELAY_APNS_TOPIC=net.zhileai.agentpilot  # App Bundle ID

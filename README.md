@@ -8,6 +8,8 @@ Lingque lets you leave your chair and keep coding via your phone — dispatch ta
 - ☁️ Official relay works out of the box — no public IP / Tailscale / ngrok needed
 - 🔒 6-digit pairing code binds devices; session data stays on your machine
 
+**[⬇️ Download macOS dmg](https://github.com/flying-nimbus-frog/lingque/releases/latest)**
+
 > 中文版: [README_zh.md](README_zh.md)
 
 ## 🛋️ Why Lingque

@@ -8,6 +8,8 @@ Lingque 让你离开电脑椅，用手机遥控本地的 OpenCode 继续干活�
 - ☁️ 官方中继开箱即用，无需公网 IP / Tailscale / ngrok
 - 🔒 6 位配对码绑定设备，会话数据留在本地
 
+**[⬇️ 下载 macOS dmg](https://github.com/flying-nimbus-frog/lingque/releases/latest)**
+
 > 🌍 English: [README.md](README.md)
 
 ## 🛋️ 为什么做 Lingque

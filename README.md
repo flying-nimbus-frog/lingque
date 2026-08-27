@@ -1,8 +1,8 @@
 # Lingque 🐦
 
-**Stop sitting at your desk. Control your AI coding agent from the couch.**
+**Protect your spine. Control your AI coding agent from the couch.**
 
-Lingque lets you leave your chair and keep coding via your phone — dispatch tasks, watch progress, approve permissions, all from the couch.
+Lingque lets you leave your chair and keep coding via your phone — dispatch tasks, watch progress, approve permissions, all from the couch. Free your back and neck.
 
 - 🛋️ Send tasks from your phone, see the AI think and use tools in real time
 - ☁️ Official relay works out of the box — no public IP / Tailscale / ngrok needed

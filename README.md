@@ -10,14 +10,34 @@ Lingque lets you leave your chair and keep coding via your phone — dispatch ta
 
 > 中文版: [README_zh.md](README_zh.md)
 
+## 🛋️ Why Lingque
+
+> You bought an ergonomic chair, a standing desk, a lumbar pillow... then realized the best way to protect your spine is to **leave the chair**.
+
+Lingque lets you control the AI coding agent on your computer from your phone. Sit on the couch, lie in bed, walk around — your code keeps running, and you keep watching.
+
 ## ✨ Features
 
+- 🛋️ **Lie Down and Code**: Step away from your desk without losing control — check progress, modify prompts, approve permissions, all from your phone
 - 📱 **Mobile app (Flutter)**: Login → device list → sessions → real-time chat; commands go straight from your phone to your computer
 - 🖥️ **Desktop app (Tauri widget)**: Account & pairing-code management, opencode engine start/stop
 - 🤖 **Embedded opencode**: The desktop app bridges the relay to a local `opencode serve`; all session data lives in your local opencode
 - 🔐 **Security**: Device-level pairing (6-digit code), per-account isolation, TLS end-to-end, rate limiting
 - 🧠 **Visible thinking process**: Model reasoning is shown collapsed; tool execution details expand on demand
 - 🌐 **Any network**: Works over 4G/5G/WiFi — no LAN requirement
+
+## ⚖️ Why Not Just Use Tailscale?
+
+| | Lingque | Tailscale + opencode serve | OpenCode Mobile |
+|---|---------|---------------------------|-----------------|
+| Setup | Account + pairing code | Install Tailscale on both devices | Install app + configure tunnel |
+| Network | Works anywhere (4G/5G) | Same Tailscale network | Same LAN or manual tunnel |
+| Account system | Built-in, multi-device | None (Tailscale handles auth) | None |
+| Relay | Official, zero-config | Self-hosted | Self-hosted (Cloudflare/ngrok) |
+| Platforms | Desktop (Tauri) + Mobile (Flutter) | Any browser | Android only |
+| Open to | Non-technical users | Tailscale-savvy users | Technical users |
+
+> **Lingque is for people who want to lie down and code, not set up a VPN.**
 
 ## 🚀 Quick Start
 

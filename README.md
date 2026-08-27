@@ -1,6 +1,12 @@
-# Lingque · Control Your AI Agents from Your Phone
+# Lingque 🐦
 
-> Control the AI coding agents on your computer from your phone. Account system + cloud relay: install the desktop app and the mobile app, log in with the same account, and your phone can see your computers, dispatch tasks, approve permissions, and watch progress in real time — from anywhere, not just your LAN.
+**别再久坐了。躺着也能指挥 AI 写代码。**
+
+Lingque 让你离开电脑椅，用手机遥控本地的 OpenCode 继续干活——派活、看进度、批准权限，躺沙发上就行。
+
+- 🛋️ 手机上给电脑派活，实时看 AI 思考和工具调用
+- ☁️ 官方中继开箱即用，无需公网 IP / Tailscale / ngrok
+- 🔒 6 位配对码绑定设备，会话数据留在本地
 
 > 中文版: [README_zh.md](README_zh.md)
 

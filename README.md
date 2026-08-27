@@ -1,12 +1,12 @@
 # Lingque 🐦
 
-**别再久坐了。躺着也能指挥 AI 写代码。**
+**Stop sitting at your desk. Control your AI coding agent from the couch.**
 
-Lingque 让你离开电脑椅，用手机遥控本地的 OpenCode 继续干活——派活、看进度、批准权限，躺沙发上就行。
+Lingque lets you leave your chair and keep coding via your phone — dispatch tasks, watch progress, approve permissions, all from the couch.
 
-- 🛋️ 手机上给电脑派活，实时看 AI 思考和工具调用
-- ☁️ 官方中继开箱即用，无需公网 IP / Tailscale / ngrok
-- 🔒 6 位配对码绑定设备，会话数据留在本地
+- 🛋️ Send tasks from your phone, see the AI think and use tools in real time
+- ☁️ Official relay works out of the box — no public IP / Tailscale / ngrok needed
+- 🔒 6-digit pairing code binds devices; session data stays on your machine
 
 > 中文版: [README_zh.md](README_zh.md)
 

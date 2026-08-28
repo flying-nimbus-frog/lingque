@@ -59,6 +59,21 @@ class RelayApp {
 
   bool get connected => _ws != null;
 
+  /// 演示模式标记（审核/新用户无设备时可用内置模拟数据体验全流程）
+  bool get isDemo => false;
+
+  /// 演示/测试用：直接替换设备列表（不经过真实中继）
+  void injectDevices(List<Device> list) {
+    _devices
+      ..clear()
+      ..addAll(list);
+  }
+
+  /// 演示/测试用：注入本地事件（不经过 WS，供模拟引擎回推）
+  void emitLocalEvent(Map<String, dynamic> ev) {
+    if (!_events.isClosed) _events.add(ev);
+  }
+
   // ---------- REST ----------
 
   static Future<Map<String, dynamic>> _post(
@@ -303,6 +318,7 @@ class RelayApp {
           _devices
             ..clear()
             ..addAll(list);
+          if (!_events.isClosed) _events.add({'type': 'device.list'});
           break;
         case 'device.online':
           final id = msg['deviceID'] as String;
@@ -316,6 +332,9 @@ class RelayApp {
               version: _devices[i].version,
               lastSeen: _devices[i].lastSeen,
             );
+          }
+          if (!_events.isClosed) {
+            _events.add({'type': 'device.online', 'deviceID': id, 'online': online});
           }
           break;
         case 'cmd.result':

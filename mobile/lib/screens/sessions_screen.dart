@@ -56,10 +56,16 @@ class _SessionsScreenState extends State<SessionsScreen> {
         }
       }
       // 设备上线 → 立即刷新会话列表并清掉旧报错
-      if (t == 'device.online') {
+      if (t == 'device.online' || t == 'device.list') {
         final online = ev['online'] == true;
         final did = ev['deviceID'];
-        if (did == _device?.id) {
+        if (t == 'device.list') {
+          // 设备集合变化（配对/解绑/上下线）：重选设备，避免指令发到旧 deviceID
+          final before = _device?.id;
+          _pickDevice();
+          if (mounted) setState(() => _error = null);
+          if (_device?.id != before) _load();
+        } else if (did == _device?.id) {
           if (online) {
             if (mounted) setState(() => _error = null);
             _load();

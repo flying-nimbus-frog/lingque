@@ -36,6 +36,8 @@ class Hub:
             user_id,
             {"type": "device.online", "deviceID": device_id, "online": True},
         )
+        # 设备集合变化时推送全量列表，手机端据此重选设备（避免配对后 deviceID 变化仍用旧 ID）
+        await self.broadcast_devices(user_id)
 
     async def device_disconnect(self, device_id: str, ws=None) -> None:
         """断开时只移除"自己"的注册，避免旧连接清理误伤新连接。"""
@@ -50,6 +52,7 @@ class Hub:
                 entry["user_id"],
                 {"type": "device.online", "deviceID": device_id, "online": False},
             )
+            await self.broadcast_devices(entry["user_id"])
 
     # ---------- 路由 ----------
 
@@ -71,6 +74,17 @@ class Hub:
 
     async def broadcast(self, user_id: str, msg: dict) -> None:
         payload = json.dumps(msg)
+        async with self._lock:
+            conns = list(self._phones.get(user_id, set()))
+        for ws in conns:
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                pass
+
+    async def broadcast_devices(self, user_id: str) -> None:
+        """向该用户所有手机连接推送最新设备列表（设备集合变化后调用）。"""
+        payload = json.dumps({"type": "device.list", "devices": await self.device_list_for_phone(user_id)})
         async with self._lock:
             conns = list(self._phones.get(user_id, set()))
         for ws in conns:

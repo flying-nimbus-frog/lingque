@@ -417,7 +417,7 @@ def api_devices_status(device_id: str, token: str):
 
 
 @app.post("/api/devices/pair")
-def api_devices_pair_by_code(
+async def api_devices_pair_by_code(
     body: PairIn, authorization: str | None = Header(None), request: Request = None
 ):
     """手机端确认配对（按配对码匹配，无需指定设备ID）。"""
@@ -441,12 +441,13 @@ def api_devices_pair_by_code(
             if not result:
                 raise HTTPException(409, "Device state error")
             log.info("device paired by code: %s (%s)", dev["id"], dev["name"])
+            await hub.broadcast_devices(user["id"])
             return result
     raise HTTPException(401, "Incorrect pairing code")
 
 
 @app.post("/api/devices/{device_id}/pair")
-def api_devices_pair(
+async def api_devices_pair(
     body: PairIn, device_id: str, authorization: str | None = Header(None),
     request: Request = None,
 ):
@@ -466,6 +467,7 @@ def api_devices_pair(
     if not result:
         raise HTTPException(409, "Device state error")
     log.info("device paired: %s (%s)", device_id, dev["name"])
+    await hub.broadcast_devices(user["id"])
     return result
 
 
@@ -476,6 +478,7 @@ async def api_devices_delete(device_id: str, authorization: str | None = Header(
         raise HTTPException(400, "Device is online, please disconnect it first")
     if not db.delete_device(user["id"], device_id):
         raise HTTPException(404, "Device not found")
+    await hub.broadcast_devices(user["id"])
     return {"ok": True}
 
 

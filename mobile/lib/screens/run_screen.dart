@@ -58,6 +58,8 @@ class _RunScreenState extends State<RunScreen> {
   bool _agentRunning = false;
   String _engine = '';
   String _selectedModel = ''; // 当前选中 "providerID/modelID"
+  String _serverModel = ''; // 桌面端配置的模型（/agent/status 返回，同步展示用）
+  String _serverVariant = ''; // 桌面端配置的思考力度
   List<Map<String, dynamic>> _models = []; // 可用模型列表
 
   // 会话（发送目标）
@@ -150,7 +152,10 @@ class _RunScreenState extends State<RunScreen> {
           ..sort((a, b) => b.updated.compareTo(a.updated));
         setState(() {
           _sessions = list;
-          _current ??= list.isNotEmpty ? list.first : null;
+          if (_current == null && list.isNotEmpty) {
+            _current = list.first;
+            _syncSessionModel(_current);
+          }
           _loading = false;
           _stuck = _detectStuck();
         });
@@ -183,6 +188,18 @@ class _RunScreenState extends State<RunScreen> {
       if (mounted) setState(() => _error = '$e');
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// 选中会话时同步其模型到模型选择器（opencode 每个会话独立模型）
+  void _syncSessionModel(Session? s) {
+    if (s == null) return;
+    if (s.model.isNotEmpty) {
+      setState(() {
+        _serverModel = s.model;
+        _serverVariant = s.variant;
+        _selectedModel = s.model;
+      });
     }
   }
 
@@ -345,6 +362,17 @@ class _RunScreenState extends State<RunScreen> {
       case 'session.error':
         if (isCur) setState(() => _state = '出错');
         break;
+      case 'device.list':
+      case 'device.online':
+        // 设备集合变化（配对/解绑/上下线）：重选设备，避免指令发到旧 deviceID
+        final before = _device?.id;
+        _pickDevice();
+        if (_device?.id != before) {
+          _load();
+        } else if (ev['type'] == 'device.online') {
+          setState(() {});
+        }
+        break;
       default:
         break;
     }
@@ -451,6 +479,7 @@ class _RunScreenState extends State<RunScreen> {
         _current = s;
         _sessions = [s, ..._sessions];
       });
+      _syncSessionModel(s);
     }
     return s;
   }
@@ -501,7 +530,15 @@ class _RunScreenState extends State<RunScreen> {
     if (_selectedModel.isNotEmpty) {
       final parts = _selectedModel.split('/');
       if (parts.length == 2) {
-        body['model'] = {'providerID': parts[0], 'modelID': parts[1]};
+        final model = {
+          'providerID': parts[0],
+          'modelID': parts[1],
+        };
+        // 跟随桌面端同步的模型时透传其思考力度，保证行为与电脑端一致
+        if (_selectedModel == _serverModel && _serverVariant.isNotEmpty) {
+          model['variant'] = _serverVariant;
+        }
+        body['model'] = model;
       }
     }
     final r = await widget.app
@@ -593,6 +630,7 @@ class _RunScreenState extends State<RunScreen> {
         _stuck = false;
         _otherBusy = null;
       });
+      _syncSessionModel(s);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -675,6 +713,7 @@ class _RunScreenState extends State<RunScreen> {
           _dirStale = false;
         }
       });
+      _syncSessionModel(picked.session);
       final device = _liveDevice;
       if (device != null) await _seedSession(device.id, picked.session.id);
     }
@@ -783,7 +822,7 @@ class _RunScreenState extends State<RunScreen> {
                               style: TextStyle(
                                   fontSize: 11, color: Colors.orange)),
                       ],
-                      if (_models.isNotEmpty)
+                      if (_models.isNotEmpty || _selectedModel.isNotEmpty)
                         PopupMenuButton<String>(
                           onSelected: (v) =>
                               setState(() => _selectedModel = v),
@@ -822,38 +861,6 @@ class _RunScreenState extends State<RunScreen> {
                             style: TextStyle(
                                 fontSize: 11, color: Colors.red)),
                       const Spacer(),
-                      InkWell(
-                        onTap: _openDirPicker,
-                        borderRadius: BorderRadius.circular(6),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 3),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.folder_outlined,
-                                  size: 12, color: Color(0xFF1F6FEB)),
-                              const SizedBox(width: 3),
-                              ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(maxWidth: 110),
-                                child: Text(
-                                  _agentDir.isEmpty
-                                      ? '选择工作目录'
-                                      : _agentDir,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontSize: 11,
-                                      color: Color(0xFF1F6FEB)),
-                                ),
-                              ),
-                              const Icon(Icons.arrow_drop_down,
-                                  size: 14, color: Color(0xFF1F6FEB)),
-                            ],
-                          ),
-                        ),
-                      ),
                       if (widget.app.devices.length > 1)
                         PopupMenuButton<String>(
                           tooltip: '切换设备',
@@ -895,6 +902,14 @@ class _RunScreenState extends State<RunScreen> {
                               ),
                           ],
                         ),
+                      IconButton(
+                        tooltip: '刷新',
+                        icon: const Icon(Icons.refresh, size: 16),
+                        padding: EdgeInsets.zero,
+                        constraints:
+                            const BoxConstraints(minWidth: 34, minHeight: 34),
+                        onPressed: _load,
+                      ),
                       IconButton(
                         tooltip: '设置',
                         icon: const Icon(Icons.settings_outlined, size: 16),
@@ -972,6 +987,7 @@ class _RunScreenState extends State<RunScreen> {
                         _dirStale = false;
                       }
                     });
+                    _syncSessionModel(s.first);
                     await _seedSession(device.id, s.first.id);
                   },
                   child: Container(

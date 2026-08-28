@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../api/demo_relay.dart';
 import '../api/relay.dart';
 import '../config.dart';
+import '../store/session_store.dart';
 import 'forgot_password_screen.dart';
+import 'home_shell.dart';
 
 class LoginScreen extends StatefulWidget {
   final String? savedUrl;
@@ -19,9 +22,26 @@ class _LoginScreenState extends State<LoginScreen> {
       TextEditingController(text: widget.savedUrl ?? defaultRelayUrl);
   final _email = TextEditingController();
   final _password = TextEditingController();
+  bool _remember = true;
   bool _registerMode = false;
   bool _busy = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSaved();
+  }
+
+  /// 读取记住的账号密码，自动填入，省去每次输入
+  Future<void> _loadSaved() async {
+    final creds = await SessionStore.loadCredentials();
+    if (!mounted) return;
+    setState(() {
+      _email.text = creds.email;
+      _password.text = creds.password;
+    });
+  }
 
   @override
   void dispose() {
@@ -48,6 +68,13 @@ class _LoginScreenState extends State<LoginScreen> {
           ? await RelayApp.register(url, _email.text.trim(), _password.text)
           : await RelayApp.login(url, _email.text.trim(), _password.text);
       debugPrint('[login] login OK token=${app.token.substring(0, 10)}');
+      // 记住账号密码：下次进入自动填入，免手动输入
+      if (_remember) {
+        await SessionStore.saveCredentials(
+            _email.text.trim(), _password.text);
+      } else {
+        await SessionStore.clearPassword();
+      }
       if (!mounted) {
         debugPrint('[login] !mounted, skip onLoggedIn');
         return;
@@ -60,6 +87,18 @@ class _LoginScreenState extends State<LoginScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// 进入演示模式：无需账号/电脑，用内置模拟数据体验全流程
+  Future<void> _enterDemo() async {
+    final app = DemoRelayApp();
+    await app.fetchDevices();
+    await app.connect();
+    if (!mounted) return;
+    await Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => HomeShell(app: app)),
+      (_) => false,
+    );
   }
 
   @override
@@ -105,6 +144,15 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     validator: (v) => (v == null || v.length < 6) ? '至少 6 位' : null,
                   ),
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: _remember,
+                        onChanged: (v) => setState(() => _remember = v ?? true),
+                      ),
+                      const Text('记住账号密码，下次免输入'),
+                    ],
+                  ),
                   if (_error != null) ...[
                     const SizedBox(height: 12),
                     Text(_error!, style: const TextStyle(color: Colors.red, fontSize: 13)),
@@ -139,6 +187,19 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     child: const Text('忘记密码？',
                         style: TextStyle(fontSize: 13, color: Color(0xFF57606A))),
+                  ),
+                  const SizedBox(height: 8),
+                  const Divider(height: 1),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _enterDemo,
+                    icon: const Icon(Icons.smartphone, size: 18),
+                    label: const Text('体验演示（无需电脑）'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF1F6FEB),
+                      side: const BorderSide(color: Color(0xFF1F6FEB)),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
                   ),
                 ],
               ),

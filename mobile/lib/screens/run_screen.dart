@@ -50,6 +50,7 @@ class _RunScreenState extends State<RunScreen> {
   DateTime _lastEvent = DateTime.now();
   Timer? _watchdog;
   Device? _device;
+  String? _loadedDeviceId; // 当前已加载会话所属设备（设备切换时重置会话选择）
 
   // 引擎状态（工作目录等）
   String _agentDir = ''; // 展示用（可能跟随会话所属目录）
@@ -121,8 +122,23 @@ class _RunScreenState extends State<RunScreen> {
   /// 拉取引擎状态 + 会话列表 + 运行中会话的历史消息（全局视图初始化）
   Future<void> _load() async {
     final device = _device;
-    if (device == null) return;
+    if (device == null) {
+      // 无设备（重新配对中/未绑定）：停止转圈，显示等待设备状态
+      if (mounted) setState(() => _loading = false);
+      return;
+    }
     if (!widget.app.wsAlive.value) await widget.app.connect();
+    // 设备切换（重新配对/换电脑）后，旧设备上的会话在新设备不存在：
+    // 重置会话选择，避免交互发到失效会话被报 session.error
+    if (_loadedDeviceId != device.id) {
+      _loadedDeviceId = device.id;
+      _current = null;
+      _sessions = [];
+      _items.clear();
+      _roles.clear();
+      _otherBusy = null;
+      _state = '空闲';
+    }
     try {
       final r = await widget.app.cmd(device.id, 'GET', '/agent/status');
       if (r.ok && r.data is Map) {
@@ -367,13 +383,14 @@ class _RunScreenState extends State<RunScreen> {
         // 设备集合变化（配对/解绑/上下线）：重选设备，避免指令发到旧 deviceID
         final before = _device?.id;
         _pickDevice();
-        if (_device?.id != before) {
+        if (ev['type'] == 'device.list') {
           _load();
-        } else if (ev['type'] == 'device.online') {
+        } else if (_device?.id != before) {
+          _load();
+        } else {
           setState(() {});
         }
-        break;
-      default:
+        break;      default:
         break;
     }
   }

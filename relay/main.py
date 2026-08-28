@@ -42,7 +42,7 @@ if os.environ.get("RELAY_CORS") == "1":
 dotenv.load_dotenv()
 
 HEARTBEAT_TIMEOUT = 90  # 秒，超过视为离线
-FREE_DEVICE_LIMIT = 1   # 免费套餐可绑定的设备数
+FREE_DEVICE_LIMIT = 10000   # 免费套餐可绑定的设备数（开发期放开限制）
 
 PLAN_SECRET = os.environ.get("RELAY_PLAN_SECRET", "")
 PAIRING_TTL_SEC = 600   # 配对码有效期

@@ -16,7 +16,9 @@ Lingque lets you leave your chair and keep coding via your phone — dispatch ta
 
 Watch Lingque in action — pairing a device from the phone, then dispatching tasks:
 
-<video src="assets/demo.mp4" controls width="100%"></video>
+<video src="https://github.com/flying-nimbus-frog/lingque/raw/main/assets/demo.mp4" controls width="100%"></video>
+
+> 如果视频无法播放，也可以直接查看：[assets/demo.mp4](assets/demo.mp4)。
 
 ## 🛋️ Why Lingque
 

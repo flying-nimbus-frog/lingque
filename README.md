@@ -1,5 +1,7 @@
 # Lingque 🐦
 
+<p align="center"><img src="assets/banner.png" alt="Lingque banner" width="100%"></p>
+
 **Protect your spine. Control your AI coding agent from the couch.**
 
 Lingque lets you leave your chair and keep coding via your phone — dispatch tasks, watch progress, approve permissions, all from the couch. Free your back and neck.

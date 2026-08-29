@@ -12,6 +12,12 @@ Lingque 让你离开电脑椅，用手机遥控本地的 OpenCode 继续干活�
 
 > 🌍 English: [README.md](README.md)
 
+## 🎬 演示
+
+看灵雀如何运行——在手机上配对设备，然后派发任务：
+
+![Lingque 演示](assets/demo.gif)
+
 ## 🛋️ 为什么做 Lingque
 
 > 买了人体工学椅、升降桌、护腰带……最后发现最护腰的方式是**离开椅子**。

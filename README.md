@@ -12,6 +12,12 @@ Lingque lets you leave your chair and keep coding via your phone — dispatch ta
 
 > 中文版: [README_zh.md](README_zh.md)
 
+## 🎬 Demo
+
+Watch Lingque in action — pairing a device from the phone, then dispatching tasks:
+
+<video src="assets/demo.mp4" controls width="100%"></video>
+
 ## 🛋️ Why Lingque
 
 > You bought an ergonomic chair, a standing desk, a lumbar pillow... then realized the best way to protect your spine is to **leave the chair**.

@@ -184,8 +184,20 @@ opencode SSE 事件原样转发（含内部结构，不做语义解析）：
 | 用途 | cmd.method / cmd.path | body / query | 返回 |
 |------|-----------------------|--------------|------|
 | 引擎状态 | GET `/agent/status` | - | `{engine, dir, model, running}` |
-| 浏览目录 | GET `/dir?path=<url编码的绝对路径>` | 缺省 path 时列 HOME | `{path, parent, dirs:[{name,path}]}`（仅子目录，≤300 条） |
+| 浏览目录 | GET `/dir?path=<url编码的绝对路径>` | 缺省 path 时列 HOME | `{path, parent, dirs:[{name,path}], files:[{name,path,size,modified}]}`（目录+文件混排，各按名称排序，合计 ≤500 条） |
+| 递归搜索 | GET `/search?path=<...>&q=<关键词>` | path 缺省为 HOME | `{path, query, count, truncated, results:[{name,path,size,modified,isDir}]}`（大小写不敏感匹配文件名，目录优先，≤300 条，深度 ≤8） |
+| 读文件内容 | GET `/file?path=<url编码的绝对路径>` | 缺省 path 时报错 | `{path, name, size, kind, content, truncated}`，见下 |
 | 切换工作目录 | POST `/agent/dir` | `{"dir":"/abs/path"}` | `{dir}`（目录不存在报错；成功时重启引擎） |
+
+#### `/file` 返回说明（只读预览，手机端不落地）
+
+| 场景 | `kind` | `content` | 说明 |
+|------|--------|-----------|------|
+| 文本（含代码/日志，≤512KB） | `text` | UTF-8 字符串 | 超 512KB 只回前 512KB，`truncated=true` |
+| 图片（png/jpg/gif/webp/bmp/ico/heic，≤8MB） | `image` | base64 字符串（含 `mime` 字段） | 超 8MB 回空串，`truncated=true` |
+| 其余二进制 | `text`（UTF-8 解码结果） | 尽力解码 | 损坏字节以 U+FFFD 呈现 |
+
+> 安全提示：`/file` 与 `/dir` 均为只读，受配对设备 + JWT 双重鉴权；未限定路径范围，手机端只读整个文件系统，写入/执行不受支持。
 
 ## 6. 手机端需处理的 opencode 事件（v1.18.18 实测）
 

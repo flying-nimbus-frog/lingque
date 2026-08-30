@@ -243,7 +243,7 @@ pub fn run() {
             // 恢复窗口形态：折叠态小胶囊 / 展开态面板（位置由前端按吸附设置）
             let s0 = store.get();
             if let Some(win) = app.get_webview_window("main") {
-                let (w, h) = if s0.window_collapsed { (400.0, 40.0) } else { (420.0, 300.0) };
+                let (w, h) = if s0.window_collapsed { (400.0, 40.0) } else { (420.0, 560.0) };
                 let _ = win.set_size(tauri::LogicalSize::new(w, h));
             }
             // 后台引擎（中继桥）

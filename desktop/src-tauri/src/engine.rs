@@ -328,6 +328,7 @@ async fn handle_relay_msg(
                 // 桌面端自定义指令（目录浏览/工作目录切换/引擎状态），不转发给 opencode
                 // 注意：/dir 需要带 query 的完整路径（query 含目标目录）
                 let data: Result<Value, String> = if path_task.starts_with("/dir")
+                    || path_task.starts_with("/file")
                     || path_task.starts_with("/agent/")
                 {
                     custom_command(&opencode_c, &method_task, &path_full, body, &store_c).await
@@ -477,10 +478,12 @@ async fn opencode_request(
 }
 
 /// 桌面端自定义指令（不转发给 opencode）：
-/// - GET  /dir?path=<url编码的绝对路径>  → 列出子目录 {path, parent, dirs:[{name,path}]}
-/// - GET  /agent/status                  → {engine, dir, model, running}
-/// - GET  /agent/permissions             → 待审批权限缓存（补授权用）
-/// - POST /agent/dir {dir}               → 切换工作目录并重启引擎
+/// - GET  /dir?path=<url编码的绝对路径>    → 列出子目录与文件 {path, parent, dirs, files}
+/// - GET  /file?path=<url编码的绝对路径>   → 读文件内容（文本/图片/base64）
+/// - GET  /search?path=<...>&q=<关键词>    → 递归搜索目录下的文件/文件夹
+/// - GET  /agent/status                    → {engine, dir, model, running}
+/// - GET  /agent/permissions               → 待审批权限缓存（补授权用）
+/// - POST /agent/dir {dir}                 → 切换工作目录并重启引擎
 async fn custom_command(
     opencode: &Arc<Mutex<OpenCodeAgent>>,
     method: &str,
@@ -505,6 +508,43 @@ async fn custom_command(
                 .to_string()
         };
         return list_dir(&decoded);
+    }
+    // 文件内容读取（只读，供手机端预览）
+    if m == "GET" && path.starts_with("/file") {
+        let query = path.split('?').nth(1).unwrap_or("");
+        let raw = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("path="))
+            .unwrap_or("");
+        let decoded = if raw.is_empty() {
+            home_dir()
+        } else {
+            urlencoding::decode(raw)
+                .map_err(|_| "路径解码失败".to_string())?
+                .to_string()
+        };
+        return read_file(&decoded);
+    }
+    // 递归搜索：path=起始目录，q=关键词（大小写不敏感，匹配文件名）
+    if m == "GET" && path.starts_with("/search") {
+        let query = path.split('?').nth(1).unwrap_or("");
+        let mut root = home_dir();
+        let mut needle = String::new();
+        for kv in query.split('&') {
+            if let Some(v) = kv.strip_prefix("path=") {
+                if let Ok(d) = urlencoding::decode(v) {
+                    root = d.to_string();
+                }
+            } else if let Some(v) = kv.strip_prefix("q=") {
+                if let Ok(d) = urlencoding::decode(v) {
+                    needle = d.to_string();
+                }
+            }
+        }
+        if needle.trim().is_empty() {
+            return Err("缺少搜索关键词 q".into());
+        }
+        return search_dir(&root, needle.trim());
     }
     // 引擎状态（手机端「运行」页用）
     if m == "GET" && path == "/agent/status" {
@@ -573,7 +613,8 @@ fn home_dir() -> String {
 }
 
 /// 从 opencode /provider 响应中提取扁平模型列表
-/// 只返回 api（内置）和 env（本地 key）类型的 provider，过滤 custom（第三方聚合）
+/// 只返回 api（内置）和 env（本地 key）类型的 provider，过滤 custom（第三方聚合）。
+/// deepseek 特例：虽然 source=custom，但它是直连官方端点的标准 provider，需放行供手机端选择。
 /// 输入: {"all": [{"id": "hpc-ai", "source": "custom", "models": {...}}]}
 /// 输出: [{"providerID": "opencode-go", "modelID": "deepseek-v4-flash", "name": "DeepSeek V4 Flash"}]
 fn extract_models(provider_resp: &Value) -> Value {
@@ -582,8 +623,8 @@ fn extract_models(provider_resp: &Value) -> Value {
         for provider in all {
             let pid = provider.get("id").and_then(|i| i.as_str()).unwrap_or("");
             let source = provider.get("source").and_then(|s| s.as_str()).unwrap_or("");
-            // 只保留内置和本地 key 类型的 provider
-            if source != "api" && source != "env" {
+            // 只保留内置和本地 key 类型的 provider；deepseek 特例放行
+            if source != "api" && source != "env" && pid != "deepseek" {
                 continue;
             }
             if let Some(obj) = provider.get("models").and_then(|m| m.as_object()) {
@@ -604,34 +645,203 @@ fn extract_models(provider_resp: &Value) -> Value {
     Value::Array(models)
 }
 
-/// 列出目录下的子目录（不含文件），按名称排序
+/// 列出目录内容：子目录 + 文件（均按名称排序），供手机端文件浏览器使用。
+/// 返回 {path, parent, dirs:[{name,path}], files:[{name,path,size,modified}]}
 fn list_dir(dir: &str) -> Result<Value, String> {
     let p = std::path::Path::new(dir);
     if !p.is_dir() {
         return Err(format!("目录不存在: {dir}"));
     }
     let mut dirs: Vec<Value> = Vec::new();
+    let mut files: Vec<Value> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(p) {
         for entry in rd.flatten() {
             let ft = match entry.file_type() {
                 Ok(ft) => ft,
                 Err(_) => continue,
             };
-            if !ft.is_dir() {
-                continue;
-            }
             let name = entry.file_name().to_string_lossy().to_string();
             let path = entry.path().to_string_lossy().to_string();
-            dirs.push(json!({"name": name, "path": path}));
-            if dirs.len() >= 300 {
-                break;
+            if ft.is_dir() {
+                dirs.push(json!({"name": name, "path": path}));
+                if dirs.len() >= 300 {
+                    break;
+                }
+            } else if ft.is_file() {
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .map(|t| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0))
+                    .unwrap_or(0);
+                files.push(json!({
+                    "name": name,
+                    "path": path,
+                    "size": size,
+                    "modified": modified,
+                }));
+                if dirs.len() + files.len() >= 500 {
+                    break;
+                }
             }
         }
         dirs.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     }
     let parent = p
         .parent()
         .map(|x| x.to_string_lossy().to_string())
         .unwrap_or_default();
-    Ok(json!({"path": dir, "parent": parent, "dirs": dirs}))
+    Ok(json!({"path": dir, "parent": parent, "dirs": dirs, "files": files}))
+}
+
+/// 递归搜索文件名包含关键词的条目（大小写不敏感），最多 300 条。
+/// 返回 {path, query, count, results:[{name,path,size,modified,isDir}]}
+fn search_dir(root: &str, needle: &str) -> Result<Value, String> {
+    let root = root.trim_end_matches('/').to_string();
+    let p = std::path::Path::new(&root);
+    if !p.is_dir() {
+        return Err(format!("目录不存在: {root}"));
+    }
+    let needle_lower = needle.to_lowercase();
+    let mut results: Vec<Value> = Vec::new();
+    let mut stack: Vec<String> = vec![root.clone()];
+    // 限制遍历深度，避免搜到系统深处太慢
+    const MAX_DEPTH: usize = 8;
+    const MAX_RESULTS: usize = 300;
+    while let Some(dir) = stack.pop() {
+        if results.len() >= MAX_RESULTS {
+            break;
+        }
+        let depth = dir.matches('/').count().saturating_sub(root.matches('/').count());
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            if results.len() >= MAX_RESULTS {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            let name = entry.file_name().to_string_lossy().to_string();
+            let path = entry.path().to_string_lossy().to_string();
+            let is_dir = ft.is_dir();
+            // 只收集直接匹配的，不用再对目录内部单独判断（继续递归即可）
+            if name.to_lowercase().contains(&needle_lower) {
+                let size = if ft.is_file() {
+                    entry.metadata().map(|m| m.len()).unwrap_or(0)
+                } else {
+                    0
+                };
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .map(|t| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0))
+                    .unwrap_or(0);
+                results.push(json!({
+                    "name": name,
+                    "path": path,
+                    "size": size,
+                    "modified": modified,
+                    "isDir": is_dir,
+                }));
+            }
+            // 子目录入栈（限深）
+            if ft.is_dir() && depth < MAX_DEPTH {
+                stack.push(path);
+            }
+        }
+    }
+    results.sort_by(|a, b| {
+        let ad = a.get("isDir").and_then(|d| d.as_bool()).unwrap_or(false);
+        let bd = b.get("isDir").and_then(|d| d.as_bool()).unwrap_or(false);
+        bd.cmp(&ad).then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
+    });
+    let truncated = results.len() >= MAX_RESULTS;
+    Ok(json!({
+        "path": root,
+        "query": needle,
+        "count": results.len(),
+        "truncated": truncated,
+        "results": results,
+    }))
+}
+
+/// 读文件内容供手机端预览。只读，不区分文本/图片，统一 UTF-8 文本返回；
+/// 二进制（含不可解文本）返回 base64 + mime 由手机端自行渲染。
+/// 返回 {path, name, size, kind: "text"|"image"|"binary", content, truncated}
+fn read_file(path: &str) -> Result<Value, String> {
+    let p = std::path::Path::new(path);
+    if !p.is_file() {
+        return Err(format!("文件不存在: {path}"));
+    }
+    let meta = std::fs::metadata(p).map_err(|e| format!("读取失败: {e}"))?;
+    let size = meta.len();
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string());
+
+    const TEXT_MAX: u64 = 512 * 1024; // 文本预览上限 512KB
+    const IMG_MAX: u64 = 8 * 1024 * 1024; // 图片预览上限 8MB
+
+    // 扩展名判断类型
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let is_image = matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "heic"
+    );
+
+    // 图片超过上限：不返回内容（手机端提示文件过大）
+    if size > IMG_MAX && is_image {
+        return Ok(json!({
+            "path": path, "name": name, "size": size, "kind": "image",
+            "content": "", "truncated": true,
+        }));
+    }
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).map_err(|e| format!("读取失败: {e}"))?;
+    let take = if is_image {
+        size.min(IMG_MAX) as usize
+    } else {
+        size.min(TEXT_MAX) as usize
+    };
+    let mut buf = vec![0u8; take];
+    let mut total = 0usize;
+    while total < take {
+        let n = f.read(&mut buf[total..]).map_err(|e| format!("读取失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    buf.truncate(total);
+    let truncated = (total as u64) < size;
+    let content = buf;
+
+    if is_image {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&content);
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "bmp" => "image/bmp",
+            "ico" => "image/x-icon",
+            "heic" => "image/heic",
+            _ => "application/octet-stream",
+        };
+        return Ok(json!({
+            "path": path, "name": name, "size": size, "kind": "image",
+            "mime": mime, "content": b64, "truncated": truncated,
+        }));
+    }
+
+    // 文本：按 UTF-8 解码（丢失二进制字节）
+    let text = String::from_utf8_lossy(&content).to_string();
+    Ok(json!({
+        "path": path, "name": name, "size": size, "kind": "text",
+        "content": text, "truncated": truncated,
+    }))
 }

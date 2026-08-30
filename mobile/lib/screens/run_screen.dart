@@ -9,6 +9,7 @@ import '../widgets/permission_card.dart';
 import '../widgets/stuck_panel.dart';
 import '../widgets/turn_summary.dart';
 import 'chat_screen.dart';
+import 'files_screen.dart';
 import 'me_screen.dart';
 
 /// 「运行」Tab：全局视图——实时显示桌面端 opencode 的运行现状（跨会话），
@@ -56,11 +57,8 @@ class _RunScreenState extends State<RunScreen> {
   String _agentDir = ''; // 展示用（可能跟随会话所属目录）
   String _serverDir = ''; // 引擎真实 cwd（/agent/status 返回）
   bool _dirStale = false; // 展示目录 ≠ 引擎真实目录时置位（新建会话前需先切换）
-  bool _agentRunning = false;
-  String _engine = '';
   String _selectedModel = ''; // 当前选中 "providerID/modelID"
-  String _serverModel = ''; // 桌面端配置的模型（/agent/status 返回，同步展示用）
-  String _serverVariant = ''; // 桌面端配置的思考力度
+  String _variant = 'high'; // 用户选择的思考力度 off/low/high/max
   List<Map<String, dynamic>> _models = []; // 可用模型列表
 
   // 会话（发送目标）
@@ -146,8 +144,6 @@ class _RunScreenState extends State<RunScreen> {
         setState(() {
           _serverDir = d['dir'] as String? ?? '';
           if (!_dirStale) _agentDir = _serverDir;
-          _agentRunning = d['running'] == true;
-          _engine = d['engine'] as String? ?? '';
         });
       }
       // 可用模型列表（模型选择器用）
@@ -207,17 +203,42 @@ class _RunScreenState extends State<RunScreen> {
     }
   }
 
-  /// 选中会话时同步其模型到模型选择器（opencode 每个会话独立模型）
-  void _syncSessionModel(Session? s) {
-    if (s == null) return;
-    if (s.model.isNotEmpty) {
-      setState(() {
-        _serverModel = s.model;
-        _serverVariant = s.variant;
-        _selectedModel = s.model;
-      });
+  /// 思考力度显示文案
+  String _variantLabel(String v) {
+    switch (v) {
+      case 'off':
+        return '关';
+      case 'low':
+        return '低';
+      case 'high':
+        return '高';
+      case 'max':
+        return '最高';
+      default:
+        return '高';
     }
   }
+
+  /// 模型选择：bottom sheet + 搜索框 + 按 provider 分组
+  Future<void> _openModelPicker() async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (ctx) => _ModelPickerSheet(
+        models: _models,
+        selected: _selectedModel,
+      ),
+    );
+    if (picked != null && picked.isNotEmpty) {
+      if (mounted) setState(() => _selectedModel = picked);
+    }
+  }
+
+  /// 模型/思考力度改为手机端本机选择，切会话时不再跟随桌面端配置重置。
+  void _syncSessionModel(Session? _) {}
 
   Future<void> _seedSession(String did, String sid) async {
     final r =
@@ -551,9 +572,9 @@ class _RunScreenState extends State<RunScreen> {
           'providerID': parts[0],
           'modelID': parts[1],
         };
-        // 跟随桌面端同步的模型时透传其思考力度，保证行为与电脑端一致
-        if (_selectedModel == _serverModel && _serverVariant.isNotEmpty) {
-          model['variant'] = _serverVariant;
+        // 思考力度由用户在手机端选择（off/low/high/max），随消息下发
+        if (_variant.isNotEmpty) {
+          model['variant'] = _variant;
         }
         body['model'] = model;
       }
@@ -777,7 +798,6 @@ class _RunScreenState extends State<RunScreen> {
         _serverDir = dir;
         _agentDir = dir;
         _dirStale = false;
-        _agentRunning = true;
       });
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('工作目录已切换: $dir')));
@@ -829,30 +849,9 @@ class _RunScreenState extends State<RunScreen> {
                       Text(_state,
                           style: const TextStyle(
                               fontSize: 11, color: Color(0xFF57606A))),
-                      const SizedBox(width: 8),
-                      if (_engine.isNotEmpty) ...[
-                        Text(_engine == 'opencode' ? 'opencode' : _engine,
-                            style: const TextStyle(
-                                fontSize: 11, color: Color(0xFF57606A))),
-                        if (!_agentRunning)
-                          const Text(' 已停止',
-                              style: TextStyle(
-                                  fontSize: 11, color: Colors.orange)),
-                      ],
                       if (_models.isNotEmpty || _selectedModel.isNotEmpty)
-                        PopupMenuButton<String>(
-                          onSelected: (v) =>
-                              setState(() => _selectedModel = v),
-                          itemBuilder: (_) => _models.map((m) {
-                            final pid = m['providerID'] ?? '';
-                            final mid = m['modelID'] ?? '';
-                            final name = m['name'] ?? mid;
-                            return PopupMenuItem(
-                              value: '$pid/$mid',
-                              child: Text('$name ($pid)',
-                                  style: const TextStyle(fontSize: 12)),
-                            );
-                          }).toList(),
+                        GestureDetector(
+                          onTap: _openModelPicker,
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 6, vertical: 2),
@@ -863,6 +862,34 @@ class _RunScreenState extends State<RunScreen> {
                                   _selectedModel.isEmpty
                                       ? '选模型'
                                       : _selectedModel.split('/').last,
+                                  style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Color(0xFF1F6FEB)),
+                                ),
+                                const Icon(Icons.arrow_drop_down,
+                                    size: 14, color: Color(0xFF1F6FEB)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (_models.isNotEmpty || _selectedModel.isNotEmpty)
+                        PopupMenuButton<String>(
+                          onSelected: (v) => setState(() => _variant = v),
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'off', child: Text('思考: 关', style: TextStyle(fontSize: 12))),
+                            PopupMenuItem(value: 'low', child: Text('思考: 低', style: TextStyle(fontSize: 12))),
+                            PopupMenuItem(value: 'high', child: Text('思考: 高', style: TextStyle(fontSize: 12))),
+                            PopupMenuItem(value: 'max', child: Text('思考: 最高', style: TextStyle(fontSize: 12))),
+                          ],
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text('思考', style: TextStyle(fontSize: 11, color: Color(0xFF57606A))),
+                                Text(
+                                  _variantLabel(_variant),
                                   style: const TextStyle(
                                       fontSize: 11,
                                       color: Color(0xFF1F6FEB)),
@@ -919,6 +946,24 @@ class _RunScreenState extends State<RunScreen> {
                               ),
                           ],
                         ),
+                      IconButton(
+                        tooltip: '浏览电脑文件',
+                        icon: const Icon(Icons.folder_open_outlined, size: 16),
+                        padding: EdgeInsets.zero,
+                        constraints:
+                            const BoxConstraints(minWidth: 34, minHeight: 34),
+                        onPressed: device == null || !device.online
+                            ? null
+                            : () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => FilesScreen(
+                                      app: widget.app,
+                                      device: device,
+                                      startPath: _agentDir,
+                                    ),
+                                  ),
+                                ),
+                      ),
                       IconButton(
                         tooltip: '刷新',
                         icon: const Icon(Icons.refresh, size: 16),
@@ -1644,6 +1689,104 @@ class _DirPickerSheetState extends State<_DirPickerSheet> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 模型选择 bottom sheet：搜索框 + 按 provider 分组
+class _ModelPickerSheet extends StatefulWidget {
+  final List<Map<String, dynamic>> models;
+  final String selected;
+  const _ModelPickerSheet({required this.models, required this.selected});
+
+  @override
+  State<_ModelPickerSheet> createState() => _ModelPickerSheetState();
+}
+
+class _ModelPickerSheetState extends State<_ModelPickerSheet> {
+  String _q = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _q.trim().toLowerCase();
+    final filtered = widget.models.where((m) {
+      if (q.isEmpty) return true;
+      final pid = (m['providerID'] ?? '').toString().toLowerCase();
+      final mid = (m['modelID'] ?? '').toString().toLowerCase();
+      final name = (m['name'] ?? '').toString().toLowerCase();
+      return pid.contains(q) || mid.contains(q) || name.contains(q);
+    }).toList();
+    final grouped = <String, List<Map<String, dynamic>>>{};
+    for (final m in filtered) {
+      final pid = (m['providerID'] ?? '默认').toString();
+      grouped.putIfAbsent(pid, () => []).add(m);
+    }
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.72,
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 14, 16, 6),
+              child: Text('选择模型',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                onChanged: (v) => setState(() => _q = v),
+                decoration: const InputDecoration(
+                  hintText: '搜索模型 / 提供商',
+                  prefixIcon: Icon(Icons.search, size: 18),
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Expanded(
+              child: grouped.isEmpty
+                  ? const Center(
+                      child: Text('无匹配模型',
+                          style: TextStyle(color: Colors.grey, fontSize: 12)))
+                  : ListView(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      children: [
+                        for (final entry in grouped.entries) ...[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 2),
+                            child: Text(entry.key,
+                                style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF57606A))),
+                          ),
+                          for (final m in entry.value)
+                            ListTile(
+                              dense: true,
+                              title: Text(
+                                  (m['name'] ?? m['modelID'] ?? '').toString(),
+                                  style: const TextStyle(fontSize: 13)),
+                              subtitle: Text(
+                                  (m['modelID'] ?? '').toString(),
+                                  style: const TextStyle(
+                                      fontSize: 11, color: Color(0xFF9AA1AC))),
+                              trailing: widget.selected ==
+                                      '${m['providerID']}/${m['modelID']}'
+                                  ? const Icon(Icons.check,
+                                      color: Color(0xFF1F6FEB), size: 18)
+                                  : null,
+                              onTap: () => Navigator.pop(
+                                  context, '${m['providerID']}/${m['modelID']}'),
+                            ),
+                        ],
+                      ],
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }

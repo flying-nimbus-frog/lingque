@@ -1,10 +1,152 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:markdown/markdown.dart' as md;
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api/protocol.dart';
+
+const _linkColor = Color(0xFF1F6FEB);
+
+/// 末尾标点（ASCII + 中文全角），用于从 URL 尾巴上剥掉，避免链接被污染
+final _trailingPunct = RegExp(r'''[?!.,;:*_~…"'）)]+$''');
+
+/// URL 可用的字符集：排除空白、引号、括号、以及中日韩文字/全角符号，
+/// 避免 URL 后面紧跟中文时被整段吞进链接
+const _urlCharClass =
+    r'''[^\s<>"'`（）()\[\]\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef\u3040-\u30ff\uac00-\ud7af]''';
+
+/// 常见网站顶级域名白名单：裸域名（如 zhileai.net）只在这些后缀下才当链接，
+/// 避免把 file.md、config.json、v1.2.3 等误判成链接
+const _webTlds =
+    r'''com|net|org|io|ai|co|me|tv|info|biz|app|dev|tech|online|site|store|shop|top|xyz|live|blog|pro|vip|name|cc|cloud|space|digital|design|media|news|video|game|one|mobi|asia|club|fun|cool|world|life|today|work|run|us|uk|de|fr|jp|kr|ru|au|ca|br|mx|nl|se|ch|it|es|pl|no|fi|dk|at|be|pt|gr|ie|tr|sg|hk|tw|my|th|vn|id|ph|nz|za|il|ae|in|cn''';
+
+// ignore: prefer_interpolation_to_compose_strings
+const _bareHost =
+    r'''(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:''' + _webTlds +
+    r''')|(?:\d{1,3}\.){3}\d{1,3}|localhost''';
+
+// ignore: prefer_interpolation_to_compose_strings
+const _urlPattern = r'''(?:https?://''' + _urlCharClass + r'''+|www\.''' +
+    _urlCharClass +
+    r'''*|''' +
+    _bareHost +
+    r''')''' +
+    r'''(?::\d{1,5})?''' +
+    _urlCharClass +
+    r'''*''';
+
+// ignore: prefer_interpolation_to_compose_strings
+const _backtickUrlPattern = r'''`(''' + _urlPattern + r''')`''';
+
+/// 纯文本里的 URL（含反引号包裹的），让折叠预览也能识别
+final _urlRegex = RegExp(_urlPattern, caseSensitive: false);
+
+/// 没有协议时补上 http://（裸域名 / IP / localhost）
+String _normalizeHref(String url) {
+  final lower = url.toLowerCase();
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    return url;
+  }
+  return 'http://$url';
+}
+
+/// 把 raw 里的 URL 清理成可用的链接地址与显示文本
+String _cleanUrl(String raw) {
+  var s = raw.trim();
+  while (s.startsWith('`')) {
+    s = s.substring(1);
+  }
+  while (s.endsWith('`')) {
+    s = s.substring(0, s.length - 1);
+  }
+  s = s.replaceFirst(_trailingPunct, '');
+  return s;
+}
+
+Future<void> openLink(String? href) async {
+  if (href == null || href.isEmpty) return;
+  final uri = Uri.tryParse(href);
+  if (uri == null || !uri.hasScheme) return;
+  try {
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } catch (_) {}
+}
+
+/// 自定义 markdown 内联语法：裸 URL（含 www.）自动转成链接，并剥掉全角标点。
+/// flutter_markdown 的 inlineSyntaxes 会最先执行，优先级高于默认 autolink。
+class _UrlInlineSyntax extends md.InlineSyntax {
+  _UrlInlineSyntax() : super(_urlPattern, caseSensitive: false);
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final raw = match[0]!;
+    final clean = raw.replaceFirst(_trailingPunct, '');
+    if (clean.length < 5) return false;
+    final href = _normalizeHref(clean);
+    final anchor = md.Element.text('a', clean)
+      ..attributes['href'] = Uri.encodeFull(href);
+    parser
+      ..writeText()
+      ..addNode(anchor);
+    return true;
+  }
+}
+
+/// 自定义 markdown 内联语法：反引号包起来的整段 URL（`` `http://x` ``）也能点。
+class _BacktickUrlSyntax extends md.InlineSyntax {
+  _BacktickUrlSyntax()
+      : super(_backtickUrlPattern, startCharacter: 0x60, caseSensitive: false);
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final raw = match[1]!;
+    final clean = raw.replaceFirst(_trailingPunct, '');
+    if (clean.length < 5) return false;
+    final href = _normalizeHref(clean);
+    final anchor = md.Element.text('a', clean)
+      ..attributes['href'] = Uri.encodeFull(href);
+    parser
+      ..writeText()
+      ..addNode(anchor);
+    return true;
+  }
+}
+
+/// 自定义代码块 builder：把代码块里的 URL 也变成可点击链接
+class _CodeBlockLinkBuilder extends MarkdownElementBuilder {
+  @override
+  bool isBlockElement() => true;
+
+  @override
+  Widget? visitElementAfterWithContext(BuildContext context, md.Element element,
+      TextStyle? preferredStyle, TextStyle? parentStyle) {
+    final text = element.textContent;
+    if (text.isEmpty) return null;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0D1117),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: _LinkifiedText(
+          text: text,
+          style: const TextStyle(
+              fontSize: 13,
+              fontFamily: 'monospace',
+              height: 1.4,
+              color: Color(0xFFE6EDF3)),
+        ),
+      ),
+    );
+  }
+}
 
 const _stateColors = {
   'pending': Colors.grey,
@@ -200,8 +342,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                         text: _bodyText,
                         expanded: showExpanded,
                         onToggle: _toggle,
-                      ),
-            ],
+                      ),            ],
           ),
         ),
       ),
@@ -228,11 +369,15 @@ class _CollapsibleAnswer extends StatelessWidget {
         children: [
           MarkdownBody(
             data: text,
+            inlineSyntaxes: [_UrlInlineSyntax(), _BacktickUrlSyntax()],
+            builders: {'pre': _CodeBlockLinkBuilder()},
             styleSheet: MarkdownStyleSheet(
               p: const TextStyle(
                   fontSize: 15, height: 1.5, color: Color(0xFF1F2328)),
               strong: const TextStyle(
                   fontWeight: FontWeight.w700, color: Color(0xFF1F2328)),
+              a: const TextStyle(
+                  color: _linkColor, decoration: TextDecoration.underline),
               code: const TextStyle(
                   fontSize: 13,
                   fontFamily: 'monospace',
@@ -252,7 +397,7 @@ class _CollapsibleAnswer extends StatelessWidget {
                 border: Border(top: BorderSide(color: Color(0xFFD0D7DE))),
               ),
             ),
-            selectable: true,
+            onTapLink: (_, href, __) => openLink(href),
           ),
           GestureDetector(
             onTap: onToggle,
@@ -271,18 +416,22 @@ class _CollapsibleAnswer extends StatelessWidget {
     // 单行内容无需展开
     final hasMore = text.trim() != firstLine;
     if (!hasMore) {
-      return Text(firstLine,
-          style: const TextStyle(fontSize: 15, height: 1.5, color: Color(0xFF1F2328)));
+      return _LinkifiedText(
+        text: firstLine,
+        style: const TextStyle(
+            fontSize: 15, height: 1.5, color: Color(0xFF1F2328)),
+      );
     }
     return GestureDetector(
       onTap: onToggle,
       child: Stack(
         children: [
-          Text(firstLine,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  fontSize: 15, height: 1.5, color: Color(0xFF1F2328))),
+          _LinkifiedText(
+            text: firstLine,
+            maxLines: 1,
+            style: const TextStyle(
+                fontSize: 15, height: 1.5, color: Color(0xFF1F2328)),
+          ),
           Positioned(
             right: 0,
             bottom: -2,
@@ -295,6 +444,69 @@ class _CollapsibleAnswer extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 把纯文本里的 URL 自动识别为可点击链接
+class _LinkifiedText extends StatefulWidget {
+  final String text;
+  final TextStyle style;
+  final int? maxLines;
+  const _LinkifiedText({
+    required this.text,
+    required this.style,
+    this.maxLines,
+  });
+
+  @override
+  State<_LinkifiedText> createState() => _LinkifiedTextState();
+}
+
+class _LinkifiedTextState extends State<_LinkifiedText> {
+  final List<TapGestureRecognizer> _recognizers = [];
+
+  @override
+  void dispose() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    super.dispose();
+  }
+
+  List<TextSpan> _buildSpans() {
+    final spans = <TextSpan>[];
+    var last = 0;
+    for (final m in _urlRegex.allMatches(widget.text)) {
+      if (m.start > last) {
+        spans.add(TextSpan(text: widget.text.substring(last, m.start)));
+      }
+      final raw = m[0]!;
+      final clean = _cleanUrl(raw);
+      final href = _normalizeHref(clean);
+      final r = TapGestureRecognizer()..onTap = () => openLink(href);
+      _recognizers.add(r);
+      spans.add(TextSpan(
+        text: clean,
+        style: const TextStyle(
+            color: _linkColor, decoration: TextDecoration.underline),
+        recognizer: r,
+      ));
+      last = m.end;
+    }
+    if (last < widget.text.length) {
+      spans.add(TextSpan(text: widget.text.substring(last)));
+    }
+    return spans;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text.rich(
+      TextSpan(style: widget.style, children: _buildSpans()),
+      maxLines: widget.maxLines,
+      overflow:
+          widget.maxLines == null ? null : TextOverflow.ellipsis,
     );
   }
 }

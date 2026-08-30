@@ -8,6 +8,17 @@
 - 提交前必须 `git status` / `git diff` 检查，只提交本次任务相关文件，绝不提交密钥（`.env` 等）。
 - 提交信息用中文，风格参考历史提交（如 `feat(mobile): ...`、`fix(relay): ...`）。
 
+## 改码防误伤（重要）
+
+远程改动容易误伤在用功能，改码必须遵守以下安全边界，违反视为事故：
+
+- **改码前先建分支**（可用 `git switch -c <feature-branch>`）。改坏/误伤直接 `git checkout` 回基线，避免污染可用代码；除非用户明确要求，否则不要在主分支上直接改。
+- **只改本次任务相关文件**。下手前先用 `git status` / `git diff` 看清改动范围，不顺手改无关文件、不删可用功能、不动公共模块接口。
+- **改完必须自查 diff 并验证**：`git status` + `git diff` 核对改动；跑项目自带的检查（`desktop`: `tsc`/`tauri build`；`mobile`: `flutter analyze`/`flutter build`）确认零问题，能跑好再收尾。
+- **大改动先问范围**：重构或批量改码时，先向用户确认「改哪些文件/影响哪些功能」，征得同意再动手，必要时用 question 在手机端确认。
+- **不引入风险操作**：未经明确授权，不 `git push`、不批量删改、不改公共配置（`.env`/`Info.plist`/`AndroidManifest.xml` 敏感项）。
+- 若改出问题且未提交：用 `git diff` 还原或 `git checkout -- <file>`；已提交则用 `git reset --hard <基线>` 回到回滚锚点。
+
 ## 品牌与 logo（唯一来源，重要）
 
 - **logo 唯一来源：本仓库 `docs/logo/`**，所有图标/宣传图只从这里取，禁止在别处引入或保留其它设计稿。

@@ -45,58 +45,6 @@ class _DevicesScreenState extends State<DevicesScreen> {
   }
 
   /// 手机端确认配对：输入电脑端显示的 6 位配对码
-  Future<void> _enterPairCode(Device d) async {
-    final controller = TextEditingController();
-    final code = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('配对', textAlign: TextAlign.center),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('设备「${d.name}」等待配对。\n请输入电脑端显示的 6 位配对码：',
-                style: const TextStyle(fontSize: 13)),
-            const SizedBox(height: 14),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                  fontSize: 28, letterSpacing: 8, fontWeight: FontWeight.w700),
-              decoration: const InputDecoration(
-                hintText: '000000',
-                counterText: '',
-                border: OutlineInputBorder(),
-              ),
-              onSubmitted: (_) =>
-                  Navigator.pop(dialogContext, controller.text.trim()),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('取消')),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
-            child: const Text('确认配对'),
-          ),
-        ],
-      ),
-    );
-    if (code == null || code.isEmpty) return;
-    try {
-      await widget.app.confirmPairDevice(d.id, code);
-      if (!mounted) return;
-      setState(() => _msg = null);
-      await _refresh();
-    } catch (e) {
-      if (mounted) setState(() => _msg = '配对失败: $e');
-    }
-  }
-
   Future<void> _unbind(Device d) async {
     try {
       final httpBase = widget.app.relayUrl;
@@ -159,17 +107,14 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                 children: [
                   for (final d in pending)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.link, color: Colors.orange),
-                      title: Text(d.name, style: const TextStyle(fontSize: 14)),
-                      subtitle: const Text('待配对（输入电脑端显示的配对码）',
-                          style: TextStyle(fontSize: 11)),
-                      trailing: TextButton(
-                        onPressed: () => _enterPairCode(d),
-                        child: const Text('配对',
-                            style: TextStyle(fontSize: 13, color: Color(0xFF1F6FEB))),
-                      ),
+                    _PendingPairCard(
+                      d: d,
+                      onConfirm: (dd, code) async {
+                        await widget.app.confirmPairDevice(dd.id, code);
+                        if (!mounted) return;
+                        setState(() => _msg = null);
+                        await _refresh();
+                      },
                     ),
                   for (final d in active)
                     ListTile(
@@ -205,6 +150,112 @@ class _DevicesScreenState extends State<DevicesScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 待配对设备卡片：内嵌 6 位配对码输入 + 确认按钮，空间充足、信息完整。
+class _PendingPairCard extends StatefulWidget {
+  final Device d;
+  final Future<void> Function(Device d, String code) onConfirm;
+  const _PendingPairCard({required this.d, required this.onConfirm});
+
+  @override
+  State<_PendingPairCard> createState() => _PendingPairCardState();
+}
+
+class _PendingPairCardState extends State<_PendingPairCard> {
+  final _controller = TextEditingController();
+  bool _busy = false;
+  String? _err;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final code = _controller.text.trim();
+    if (code.isEmpty) return;
+    setState(() {
+      _busy = true;
+      _err = null;
+    });
+    try {
+      await widget.onConfirm(widget.d, code);
+    } catch (e) {
+      if (mounted) setState(() => _err = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.link, color: Colors.orange, size: 18),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(widget.d.name,
+                      style: const TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w600),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis),
+                ),
+                const Text('待配对',
+                    style: TextStyle(fontSize: 11, color: Colors.orange)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text('电脑端点「出配对码」，在下方输入 6 位配对码完成绑定。',
+                style: TextStyle(fontSize: 12, color: Color(0xFF57606A))),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                  fontSize: 26, letterSpacing: 8, fontWeight: FontWeight.w700),
+              decoration: const InputDecoration(
+                hintText: '000000',
+                counterText: '',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              onSubmitted: (_) => _submit(),
+            ),
+            if (_err != null) ...[
+              const SizedBox(height: 6),
+              Text(_err!,
+                  style: const TextStyle(color: Colors.red, fontSize: 12)),
+            ],
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _busy ? null : _submit,
+                child: _busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white))
+                    : const Text('确认配对'),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

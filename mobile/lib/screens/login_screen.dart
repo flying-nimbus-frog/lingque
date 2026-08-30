@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
 
-import '../api/demo_relay.dart';
 import '../api/relay.dart';
 import '../config.dart';
 import '../store/session_store.dart';
 import 'forgot_password_screen.dart';
-import 'home_shell.dart';
 
 class LoginScreen extends StatefulWidget {
   final String? savedUrl;
@@ -87,18 +85,6 @@ class _LoginScreenState extends State<LoginScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  /// 进入演示模式：无需账号/电脑，用内置模拟数据体验全流程
-  Future<void> _enterDemo() async {
-    final app = DemoRelayApp();
-    await app.fetchDevices();
-    await app.connect();
-    if (!mounted) return;
-    await Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => HomeShell(app: app)),
-      (_) => false,
-    );
   }
 
   @override
@@ -191,16 +177,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   const SizedBox(height: 8),
                   const Divider(height: 1),
                   const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : _enterDemo,
-                    icon: const Icon(Icons.smartphone, size: 18),
-                    label: const Text('体验演示（无需电脑）'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFF1F6FEB),
-                      side: const BorderSide(color: Color(0xFF1F6FEB)),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                  ),
                 ],
               ),
             ),

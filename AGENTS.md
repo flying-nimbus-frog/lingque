@@ -33,14 +33,15 @@
 
 | 项目 | 值 |
 |------|-----|
-| App 路径 | `/Applications/AgentPilot.app` |
-| 二进制 | `/Applications/AgentPilot.app/Contents/MacOS/desktop` |
-| Bundle ID | `net.zhileai.ocremote` |
-| 配置文件 | `~/Library/Application Support/net.zhileai.ocremote/config.json` |
+| App 路径 | `/Applications/Lingque.app`（显示名「灵雀 Lingque」） |
+| 二进制 | `/Applications/Lingque.app/Contents/MacOS/desktop` |
+| Bundle ID | `net.zhileai.lingque`（与移动端一致） |
+| 配置文件 | `~/Library/Application Support/net.zhileai.lingque/config.json` |
 | 源码 | `desktop/src-tauri/` |
-| 构建 | `cd desktop && npm run build && cd src-tauri && cargo build --release` |
-| 安装 | `rm -f /Applications/AgentPilot.app/Contents/MacOS/desktop && cp target/release/desktop /Applications/AgentPilot.app/Contents/MacOS/desktop` |
-| 重启 | `pkill -f AgentPilot && open /Applications/AgentPilot.app` |
+| 构建 | `cd desktop && PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" npx tauri build`（完整打包，含前端资源+签名；**勿**只跑 `cargo build --release` 再手动 `cp` 单个二进制） |
+| 安装 | `rm -rf /Applications/Lingque.app && ditto desktop/src-tauri/target/release/bundle/macos/Lingque.app /Applications/Lingque.app`（用完整 `.app` 整包替换，`ditto` 保留签名/拓展属性；**勿**只替换 `Contents/MacOS/desktop`） |
+| 重启 | `pkill -f Lingque && open /Applications/Lingque.app` |
+| 排障文档 | 打包/白屏/`failed to run xattr` 等问题优先看 `docs/DESKTOP-TROUBLESHOOTING.md` |
 | Xcode Team | `6UMHQGZ6C6` |
 | 证书 | `Apple Development: 2857824134@qq.com`（免费，7天有效） |
 
@@ -109,7 +110,8 @@ EOF
 
 ### 调试技巧
 
-- **查看桌面端日志：** 从终端启动可看 stderr：`/Applications/AgentPilot.app/Contents/MacOS/desktop 2>&1`
+- **桌面端白屏/打包报错：** 先看 `docs/DESKTOP-TROUBLESHOOTING.md`（含 `failed to run xattr`、PATH 里假 `xattr` 的根因与解法）。
+- **查看桌面端日志：** 从终端启动可看 stderr：`/Applications/Lingque.app/Contents/MacOS/desktop 2>&1`
 - **手机发消息报"出错 opencode"：** 检查 `config.json` 中 `opencode_model` 是否为空；不为空时桌面端 `engine.rs:opencode_request()` 会尝试注入模型，若 provider 不存在则 opencode 报 `session.error`
 - **模型列表不显示：** 手机端 `_load()` 调用 `GET /agent/models` → relay → 桌面端 → opencode `/provider`，任一环节断开都会导致 `_models` 为空
 - **手机上出现多个同名 app：** 不同签名身份导致 iOS 视为不同 app，需手动删除多余的

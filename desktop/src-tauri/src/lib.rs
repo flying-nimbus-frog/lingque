@@ -147,12 +147,15 @@ fn machine_name() -> String {
 
 #[tauri::command]
 async fn account_logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    // 只清账号登录态（token/email），保留设备绑定：
+    // 清账号登录态（token/email），保留设备绑定：
     // 同一账号重新登录后无需重新配对；真正清除设备用「解绑设备」。
     state.store.update(|cfg| {
         cfg.token.clear();
         cfg.email.clear();
     });
+    // 断开与中继的设备通道：退出登录后手机端该设备立即离线、不能发指令；
+    // 不删中继设备记录，重登录后 engine 恢复在线。
+    engine::kick_ws();
     engine::emit_status(&app, &state.store, &state.opencode).await;
     Ok(())
 }

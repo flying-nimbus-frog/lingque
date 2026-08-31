@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-device-unbind"
+description = "Enables the device_unbind command without any pre-configured scope."
+commands.allow = ["device_unbind"]
+
+[[permission]]
+identifier = "deny-device-unbind"
+description = "Denies the device_unbind command without any pre-configured scope."
+commands.deny = ["device_unbind"]

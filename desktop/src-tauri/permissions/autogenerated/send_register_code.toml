@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-send-register-code"
+description = "Enables the send_register_code command without any pre-configured scope."
+commands.allow = ["send_register_code"]
+
+[[permission]]
+identifier = "deny-send-register-code"
+description = "Denies the send_register_code command without any pre-configured scope."
+commands.deny = ["send_register_code"]

@@ -8,6 +8,7 @@ import '../api/relay.dart';
 import '../config.dart';
 import '../push/apns.dart';
 import '../store/session_store.dart';
+import '../widgets/ai_consent.dart';
 import '../main.dart';
 import 'login_screen.dart';
 
@@ -22,6 +23,7 @@ class MeScreen extends StatefulWidget {
 
 class _MeScreenState extends State<MeScreen> {
   String _pushState = '';
+  String _consentState = '';
   String? _msg;
   StreamSubscription<dynamic>? _sub;
 
@@ -30,6 +32,7 @@ class _MeScreenState extends State<MeScreen> {
     super.initState();
     widget.app.fetchPlan();
     _initPush();
+    _refreshConsent();
     _sub = widget.app.events.listen((ev) {
       if (ev['type'] == 'device.online' || ev['type'] == 'device.list') {
         if (mounted) setState(() {});
@@ -291,6 +294,60 @@ class _MeScreenState extends State<MeScreen> {
     }
   }
 
+  Future<void> _refreshConsent() async {
+    final ok = await aiDataConsentGranted();
+    if (mounted) setState(() => _consentState = ok ? '已同意' : '未设置');
+  }
+
+  Future<void> _openPrivacy() async {
+    final granted = await aiDataConsentGranted();
+    if (!mounted) return;
+    final status = granted ? '已同意' : '未同意';
+    final r = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('数据与隐私'),
+        content: SingleChildScrollView(
+          child: Text(
+            '$kAiDataConsentExplain\n\n当前状态：$status',
+            style: const TextStyle(fontSize: 14, height: 1.5),
+          ),
+        ),
+        actions: [
+          if (granted)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'revoke'),
+              child: const Text('撤回同意'),
+            )
+          else
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'consent'),
+              child: const Text('同意并使用'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'close'),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+    if (r == 'consent') {
+      await setAiDataConsent(true);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已同意，可以放心使用 AI 了')));
+        setState(() => _consentState = '已同意');
+      }
+    } else if (r == 'revoke') {
+      await setAiDataConsent(false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('已撤回同意，发送前会再次询问')));
+        setState(() => _consentState = '未设置');
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -355,6 +412,14 @@ class _MeScreenState extends State<MeScreen> {
             ),
           const SizedBox(height: 8),
           const Divider(),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.privacy_tip_outlined, size: 20),
+            title: const Text('数据与隐私', style: TextStyle(fontSize: 14)),
+            subtitle: Text(_consentState,
+                style: const TextStyle(fontSize: 12, color: Color(0xFF57606A))),
+            onTap: _openPrivacy,
+          ),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.logout, size: 20),

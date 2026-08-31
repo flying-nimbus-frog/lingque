@@ -14,6 +14,9 @@ struct AppState {
     opencode: Arc<Mutex<agent::OpenCodeAgent>>,
 }
 
+/// 注入到 opencode 官方 WebView 的灵雀状态条脚本（origin=127.0.0.1:4097）
+const DIALOG_INJECT: &str = include_str!("dialog_inject.js");
+
 fn app_config_path(app: &AppHandle) -> std::path::PathBuf {
     let dir = app
         .path()
@@ -49,6 +52,14 @@ async fn account_login(
     let base = relay_url.trim_end_matches('/').to_string();
     let resp = relay::login(&base, &email, &password).await?;
     state.store.update(|cfg| {
+        // 换账号登录：清除旧账号的设备绑定，避免残留设备连错账号；
+        // 同一账号重新登录则保留设备，无需重新配对。
+        if !cfg.email.is_empty() && cfg.email != email {
+            cfg.device_id.clear();
+            cfg.device_token.clear();
+            cfg.pending_id.clear();
+            cfg.pending_token.clear();
+        }
         cfg.relay_url = base.clone();
         cfg.email = email.clone();
         cfg.token = resp.token.clone();
@@ -102,7 +113,7 @@ async fn device_register(
         cfg.pending_token = resp.pending_token.clone();
         cfg.device_id = resp.pending_id.clone();
     });
-    eprintln!(
+    lq_log!(
         "[lingque] 待配对设备已创建，配对码 {:.6}（{:.6} 秒有效）",
         resp.pairing_code, resp.expires_in
     );
@@ -135,6 +146,74 @@ fn machine_name() -> String {
 }
 
 #[tauri::command]
+async fn account_logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    // 只清账号登录态（token/email），保留设备绑定：
+    // 同一账号重新登录后无需重新配对；真正清除设备用「解绑设备」。
+    state.store.update(|cfg| {
+        cfg.token.clear();
+        cfg.email.clear();
+    });
+    engine::emit_status(&app, &state.store, &state.opencode).await;
+    Ok(())
+}
+
+// ---------- API Key 管理（读写 opencode 的 auth.json，避免用户手改文件） ----------
+
+fn opencode_auth_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::path::PathBuf::from(home).join(".local/share/opencode/auth.json")
+}
+
+/// 读取 opencode auth.json 中的 provider 列表（含脱敏用完整 key）。
+#[tauri::command]
+async fn config_get() -> Result<serde_json::Value, String> {
+    let p = opencode_auth_path();
+    let mut providers: Vec<serde_json::Value> = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(&p) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(obj) = v.as_object() {
+                for (name, val) in obj {
+                    let typ = val.get("type").and_then(|t| t.as_str()).unwrap_or("api").to_string();
+                    let key = val.get("key").and_then(|k| k.as_str()).unwrap_or("").to_string();
+                    providers.push(json!({"name": name, "type": typ, "key": key}));
+                }
+            }
+        }
+    }
+    providers.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(json!({"path": p.display().to_string(), "providers": providers}))
+}
+
+/// 更新/新增 provider 的 API key；key 为空则删除该 provider。
+#[tauri::command]
+async fn config_set(provider: String, key: String, oc_type: Option<String>) -> Result<(), String> {
+    let p = opencode_auth_path();
+    let mut v: serde_json::Value = if p.exists() {
+        let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).unwrap_or_else(|_| json!({}))
+    } else {
+        json!({})
+    };
+    if let Some(o) = v.as_object_mut() {
+        if key.trim().is_empty() {
+            o.remove(&provider);
+        } else {
+            let t = oc_type.unwrap_or_else(|| "api".into());
+            o.insert(
+                provider.clone(),
+                json!({"type": t, "key": key.trim()}),
+            );
+        }
+    }
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn device_unbind(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     // 尽力删除中继侧设备记录释放额度；失败（设备在线/不存在）不阻塞退出
     let s = state.store.get();
@@ -142,7 +221,7 @@ async fn device_unbind(app: AppHandle, state: State<'_, AppState>) -> Result<(),
         let url = s.http_base();
         let (token, device_id) = (s.token.clone(), s.device_id.clone());
         if let Err(e) = relay::delete_device(&url, &token, &device_id).await {
-            eprintln!("[lingque] 删除中继设备失败（忽略）: {e}");
+            lq_log!("[lingque] 删除中继设备失败（忽略）: {e}");
         }
     }
     state.store.update(|cfg| {
@@ -199,6 +278,57 @@ async fn agent_stop(app: AppHandle, state: State<'_, AppState>) -> Result<(), St
     Ok(())
 }
 
+// ---------- 本地对话（桌面端直接与嵌入的 opencode 交互，不走中继） ----------
+
+/// 创建（或聚焦）承载官方 opencode Web UI 的主窗口，并注入灵雀顶部状态条。
+fn create_dialog_window(app: &AppHandle) -> Result<(), String> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    if let Some(w) = app.get_webview_window("dialog") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let url: tauri::Url = "http://127.0.0.1:4097/"
+        .parse()
+        .map_err(|e| format!("URL 解析失败: {e}"))?;
+    WebviewWindowBuilder::new(app, "dialog", WebviewUrl::External(url))
+        .title("灵雀 Lingque")
+        .inner_size(980.0, 720.0)
+        .min_inner_size(720.0, 520.0)
+        .initialization_script(DIALOG_INJECT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 打开（或聚焦）对话主窗口。
+#[tauri::command]
+fn open_dialog(app: AppHandle) -> Result<(), String> {
+    create_dialog_window(&app)
+}
+
+/// 聚焦设备管理小窗口（登录 / 配对 / 解绑）。
+#[tauri::command]
+fn focus_device(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    Ok(())
+}
+
+/// 通用本地指令：把会话/消息/prompt/权限/目录/模型等请求直接发往本地 opencode。
+/// 与手机端经中继 `cmd` 的路径共用 `local_request` 分派，行为一致。
+#[tauri::command]
+async fn agent_req(
+    method: String,
+    path: String,
+    body: Option<serde_json::Value>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    engine::local_request(&state.opencode, &state.store, &method, &path, body).await
+}
+
 // ---------- 状态 ----------
 
 #[tauri::command]
@@ -209,6 +339,7 @@ async fn engine_status(state: State<'_, AppState>) -> Result<serde_json::Value, 
         "paired": s.paired(),
         "pending": !s.pending_token.is_empty(),
         "loggedIn": !s.token.is_empty(),
+        "email": s.email.clone(),
         "agentRunning": running,
         "agentModel": if s.opencode_model.is_empty() { "opencode".to_string() } else { s.opencode_model.clone() },
         "online": engine::ONLINE.load(std::sync::atomic::Ordering::Relaxed),
@@ -233,9 +364,25 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let handle = app.handle().clone();
+            engine::set_log_app(handle.clone());
             let path = app_config_path(&handle);
             let store = Arc::new(Store::load(path));
-            let opencode = Arc::new(Mutex::new(agent::OpenCodeAgent::new(4097)));
+            let mut opencode = agent::OpenCodeAgent::new(4097);
+            // 绑定随 app 分发的 opencode 可执行（开箱即用）；打包后位于资源目录 resources/opencode/
+            if let Ok(res_dir) = handle.path().resource_dir() {
+                for rel in [
+                    "resources/opencode/opencode.exe",
+                    "opencode/opencode.exe",
+                    "opencode.exe",
+                ] {
+                    let p = res_dir.join(rel);
+                    if std::path::Path::new(&p).exists() {
+                        opencode.set_bundled_bin(p);
+                        break;
+                    }
+                }
+            }
+            let opencode = Arc::new(Mutex::new(opencode));
             app.manage(AppState {
                 store: Arc::clone(&store),
                 opencode: Arc::clone(&opencode),
@@ -245,8 +392,10 @@ pub fn run() {
             if let Some(win) = app.get_webview_window("main") {
                 let (w, h) = if s0.window_collapsed { (400.0, 40.0) } else { (420.0, 560.0) };
                 let _ = win.set_size(tauri::LogicalSize::new(w, h));
+                // 设备管理小窗口初始隐藏；主界面是 opencode 对话窗口
+                let _ = win.hide();
             }
-            // 后台引擎（中继桥）
+            // 后台引擎（中继桥）：手机端经中继遥控依赖它
             let app2 = handle.clone();
             let store2 = Arc::clone(&store);
             let opencode2 = Arc::clone(&opencode);
@@ -261,20 +410,31 @@ pub fn run() {
                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                 let dir = store_a.get().agent_dir;
                 let mut oc = opencode_a.lock().await;
-                match oc.start(&dir).await {
-                    Ok(()) => eprintln!("[lingque] opencode 已自动启动"),
-                    Err(e) => eprintln!("[lingque] opencode 自动启动失败: {e}"),
-                }
+                let started = match oc.start(&dir).await {
+                    Ok(()) => {
+                        lq_log!("[lingque] opencode 已自动启动");
+                        true
+                    }
+                    Err(e) => {
+                        lq_log!("[lingque] opencode 自动启动失败: {e}");
+                        false
+                    }
+                };
                 drop(oc);
+                // opencode 就绪后再打开主界面（官方 UI + 灵雀状态条）
+                if started {
+                    let _ = create_dialog_window(&app_a);
+                }
                 engine::emit_status(&app_a, &store_a, &opencode_a).await;
             });
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 点击 Dock 图标恢复隐藏的窗口
-            if let tauri::WindowEvent::Focused(true) = event {
-                if window.is_visible().unwrap_or(true) == false {
-                    let _ = window.show();
+            // 设备小窗口被关闭时仅隐藏（不退出），保持主界面 dialog 不受影响
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
             }
         })
@@ -285,22 +445,25 @@ pub fn run() {
             account_register,
             device_register,
             device_unbind,
+            account_logout,
+            config_get,
+            config_set,
             agent_detect,
             agent_model_save,
             agent_start,
             agent_stop,
+            agent_req,
+            open_dialog,
+            focus_device,
             engine_status,
             window_prefs_save,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
-            // macOS：点击 Dock 图标恢复隐藏的窗口
+            // macOS：点击 Dock 图标恢复主界面（opencode 对话窗口）
             if let tauri::RunEvent::Reopen { .. } = event {
-                if let Some(win) = app_handle.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                let _ = create_dialog_window(app_handle);
             }
         });
 }

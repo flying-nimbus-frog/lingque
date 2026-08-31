@@ -50,16 +50,12 @@ input, textarea, select { font-family: inherit; user-select: text; }
 .brand-logo {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #2f6bff 0%, #22d3ee 130%);
-  position: relative;
-}
-.brand-logo::after {
-  content: "";
-  position: absolute;
-  inset: 8px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.9);
+  border-radius: 8px;
+  background-image: url("/logo.png");
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  overflow: hidden;
 }
 .brand-text { display: flex; flex-direction: column; line-height: 1.2; }
 .brand-name { font-size: 14px; font-weight: 700; }
@@ -158,6 +154,8 @@ select {
 .btn.danger:hover { background: var(--red-soft); }
 .btn.small { padding: 6px 11px; font-size: 11px; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn.ok { color: #fff; background: #2da44e; border-color: #2da44e; }
+.btn.ok:hover { background: #2c974b; }
 
 /* ================= 状态行 / 登录后 ================= */
 .logged-box { margin-top: 12px; }
@@ -229,3 +227,30 @@ select {
 ::-webkit-scrollbar { width: 5px; }
 ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
+
+/* ================= 对话 ================= */
+#pane-dialog { display: flex; flex-direction: column; height: calc(100vh - 94px); }
+.dlg-frame { flex: 1; width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff; }
+.dlg-top { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.dlg-session, #dlg-session { flex: 1; font-size: 12px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff; color: var(--text); }
+.dlg-msgs { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px 8px; }
+.dlg-empty { text-align: center; color: var(--dim); font-size: 12px; margin: auto; }
+.dlg-msg { max-width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.dlg-msg.user { align-items: flex-end; }
+.dlg-msg.assistant { align-items: flex-start; }
+.dlg-msg.tool { align-items: flex-start; }
+.dlg-role { font-size: 10px; color: var(--dim); }
+.dlg-text { font-size: 13px; line-height: 1.5; background: var(--gray-soft); padding: 8px 11px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; max-width: 92%; }
+.dlg-msg.user .dlg-text { background: var(--accent); color: #fff; }
+.dlg-text.reasoning { color: var(--dim); font-size: 12px; }
+.dlg-tool { font-size: 12px; color: #6e7781; background: #f6f8fa; border: 1px solid #e5e7eb; padding: 6px 9px; border-radius: 8px; font-family: var(--mono); max-width: 92%; }
+.dlg-perm { margin: 8px 0; padding: 10px 12px; background: #fff8e6; border: 1px solid #f0d9a8; border-radius: 10px; }
+.dlg-perm-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.dlg-perm-cmd { font-family: var(--mono); font-size: 11px; background: #fff; border: 1px solid var(--border); padding: 8px; border-radius: 8px; white-space: pre-wrap; word-break: break-word; margin: 6px 0; }
+.dlg-perm-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.dlg-perm-err { margin-top: 6px; font-size: 11px; color: var(--red); }
+.dlg-input { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+#dlg-input { width: 100%; resize: none; font-size: 13px; font-family: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); outline: none; }
+#dlg-input:focus { border-color: var(--accent); }
+.dlg-actions { display: flex; align-items: center; justify-content: space-between; }
+.dlg-state { font-size: 11px; color: var(--dim); }

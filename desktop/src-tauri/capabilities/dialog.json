@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/remote-schema.json",
+  "identifier": "dialog",
+  "description": "Remote capability for the opencode dialog window: 账户/设备 IPC",
+  "windows": ["dialog"],
+  "remote": {
+    "urls": ["http://127.0.0.1:4097", "http://127.0.0.1:4097/*"]
+  },
+  "permissions": [
+    "core:event:default",
+    "allow-focus-device",
+    "allow-engine-status",
+    "allow-open-dialog",
+    "allow-agent-req",
+    "allow-account-login",
+    "allow-account-register",
+    "allow-account-logout",
+    "allow-config-get",
+    "allow-config-set",
+    "allow-device-register",
+    "allow-device-unbind"
+  ]
+}

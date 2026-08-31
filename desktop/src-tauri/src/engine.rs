@@ -20,6 +20,29 @@ pub static ONLINE: std::sync::atomic::AtomicBool =
 /// 已完成自动命名的会话（避免反复 PATCH）
 static TITLED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+/// 全局 AppHandle：日志双通道（终端 stderr + UI「运行日志」）
+static LOG_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+pub fn set_log_app(app: AppHandle) {
+    let _ = LOG_APP.set(app);
+}
+
+/// 一条日志：写入终端 stderr，同通道推送到前端「运行日志」
+pub fn log_line(msg: impl Into<String>) {
+    let msg = msg.into();
+    eprintln!("{msg}");
+    if let Some(app) = LOG_APP.get() {
+        let _ = app.emit("log", msg);
+    }
+}
+
+/// 日志宏：格式串兼容原 `eprintln!`，同时转发到 UI 日志页签
+#[macro_export]
+macro_rules! lq_log {
+    ($($arg:tt)*) => {{
+        $crate::engine::log_line(format!($($arg)*));
+    }};
+}
 
 /// 从用户首条消息提取会话标题（首行前 16 字）
 fn auto_title(text: &str) -> String {
@@ -123,7 +146,7 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
                 match relay::pair_status(&base, &s.pending_id, &s.pending_token).await {
                     Ok(ps) if ps.status == "active" => {
                         if let Some(dt) = ps.device_token {
-                            eprintln!("[engine] 配对成功，设备已激活");
+                            lq_log!("[engine] 配对成功，设备已激活");
                             store.update(|cfg| {
                                 cfg.device_token = dt;
                                 cfg.pending_id.clear();
@@ -134,7 +157,7 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
                     Ok(_) => {}
                     Err(e) => {
                         if e.contains("过期") {
-                            eprintln!("[engine] 配对码已过期: {e}，请重新注册设备");
+                            lq_log!("[engine] 配对码已过期: {e}，请重新注册设备");
                             store.update(|cfg| {
                                 cfg.pending_id.clear();
                                 cfg.pending_token.clear();
@@ -154,10 +177,10 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
             if ws_sink.is_none() {
                 while agent_rx.try_recv().is_ok() {}
                 let url = format!("{}/ws/device?token={}", s.ws_base(), s.device_token);
-                eprintln!("[engine] 尝试连接中继: {}", &url[..60.min(url.len())]);
+                lq_log!("[engine] 尝试连接中继: {}", &url[..60.min(url.len())]);
                 match tokio_tungstenite::connect_async(&url).await {
                     Ok((sock, _)) => {
-                        eprintln!("[engine] WS 已建立");
+                        lq_log!("[engine] WS 已建立");
                         let (sink, stream) = sock.split();
                         ws_sink = Some(sink);
                         // 读循环：中继 → 通道（忽略 Ping/Pong 等协议帧，仅 Text 转发）
@@ -180,13 +203,13 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
                         });
                         ws_reader = Some(rx_read);
                         ping_interval = Some(tokio::time::interval(std::time::Duration::from_secs(25)));
-                        eprintln!("[engine] 🟢 已连接中继");
+                        lq_log!("[engine] 🟢 已连接中继");
                         ONLINE.store(true, Ordering::Relaxed);
                         emit_status(&app, &store, &opencode).await;
                     }
                     Err(e) => {
-                        eprintln!("[engine] WS 连接失败: {e}");
-                        eprintln!("[engine] 🔴 中继连接失败: {e}");
+                        lq_log!("[engine] WS 连接失败: {e}");
+                        lq_log!("[engine] 🔴 中继连接失败: {e}");
                         ONLINE.store(false, Ordering::Relaxed);
                         emit_status(&app, &store, &opencode).await;
                         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -262,7 +285,7 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
             }
 
             if disconnected {
-                eprintln!("[engine] 🔌 中继连接断开，重连中…");
+                lq_log!("[engine] 🔌 中继连接断开，重连中…");
                 ws_sink = None;
                 ws_reader = None;
                 ping_interval = None;
@@ -314,60 +337,18 @@ async fn handle_relay_msg(
                 .to_string();
             let body = inner.get("body").cloned();
             let path_clean = path.split('?').next().unwrap_or(&path).to_string();
-            eprintln!("[engine] 📨 收到指令 {method} {path_clean}");
+            lq_log!("[engine] 📨 收到指令 {method} {path_clean}");
 
             let opencode_c = Arc::clone(opencode);
             let store_c = Arc::clone(store);
             let id_task = id.clone();
             let method_task = method.clone();
-            let path_task = path_clean.clone();
             let path_full = path.clone();
             let start = std::time::Instant::now();
             let reply = tokio::spawn(async move {
                 let id = id_task;
-                // 桌面端自定义指令（目录浏览/工作目录切换/引擎状态），不转发给 opencode
-                // 注意：/dir 需要带 query 的完整路径（query 含目标目录）
-                let data: Result<Value, String> = if path_task.starts_with("/dir")
-                    || path_task.starts_with("/file")
-                    || path_task.starts_with("/agent/")
-                {
-                    custom_command(&opencode_c, &method_task, &path_full, body, &store_c).await
-                } else {
-                    // 首次消息自动命名会话（手机端不用手动起名）
-                    if path_task.ends_with("/prompt_async") {
-                        let sid = path_task
-                            .trim_start_matches("/session/")
-                            .trim_end_matches("/prompt_async");
-                        let text = body
-                            .as_ref()
-                            .and_then(|b| b.get("parts"))
-                            .and_then(|p| p.as_array())
-                            .and_then(|a| a.first())
-                            .and_then(|p| p.get("text"))
-                            .and_then(|t| t.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let s = store_c.get();
-                        maybe_auto_title(
-                            &opencode_c,
-                            sid,
-                            &text,
-                            s.opencode_model.clone(),
-                            s.opencode_variant.clone(),
-                        )
-                        .await;
-                    }
-                    let s = store_c.get();
-                    opencode_request(
-                        &opencode_c,
-                        &method_task,
-                        &path_task,
-                        body,
-                        s.opencode_model.clone(),
-                        s.opencode_variant.clone(),
-                    )
-                    .await
-                };
+                // 桌面端自定义指令（目录浏览/工作目录切换/引擎状态/权限缓存），不转发给 opencode
+                let data = local_request(&opencode_c, &store_c, &method_task, &path_full, body).await;
                 let mut out = json!({"type": "cmd.result", "id": id});
                 match data {
                     Ok(d) => {
@@ -390,11 +371,11 @@ async fn handle_relay_msg(
                 .and_then(|e| e.as_str())
                 .unwrap_or("");
             if ok {
-                eprintln!("[engine] ✅ 指令完成 {method} {path_clean} ({elapsed}ms)");
+                lq_log!("[engine] ✅ 指令完成 {method} {path_clean} ({elapsed}ms)");
             } else {
-                eprintln!("[engine] ❌ 指令失败 {method} {path_clean}: {err}");
+                lq_log!("[engine] ❌ 指令失败 {method} {path_clean}: {err}");
             }
-            eprintln!("[engine] cmd {method} {path_clean} -> ok={ok} ({elapsed}ms) {err}");
+            lq_log!("[engine] cmd {method} {path_clean} -> ok={ok} ({elapsed}ms) {err}");
             let _ = sink
                 .send(WsMessage::Text(serde_json::to_string(&reply).unwrap()))
                 .await;
@@ -423,6 +404,55 @@ pub async fn emit_status(
             "agentModel": "opencode",
         }),
     );
+}
+
+/// 本地指令路由：会话/消息/权限/prompt 转发给 opencode；/dir /file /agent/* 等由桌面端直接处理。
+/// 手机端（经中继 cmd）与桌面端（本地直接对话）共用同一入口，保证行为一致。
+///
+/// 注意：`path` 必须是包含 query 的完整路径（/dir、/file、/search 依赖 query 参数）。
+pub async fn local_request(
+    opencode: &Arc<Mutex<OpenCodeAgent>>,
+    store: &Arc<Store>,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let path_clean = path.split('?').next().unwrap_or(path).to_string();
+    // 桌面端自定义指令（目录浏览/工作目录切换/引擎状态/权限缓存），不转发给 opencode
+    if path_clean.starts_with("/dir")
+        || path_clean.starts_with("/file")
+        || path_clean.starts_with("/search")
+        || path_clean.starts_with("/agent/")
+    {
+        return custom_command(opencode, method, path, body, store).await;
+    }
+    // 首次消息自动命名会话（无需手动起名）
+    if path_clean.ends_with("/prompt_async") {
+        let sid = path_clean
+            .trim_start_matches("/session/")
+            .trim_end_matches("/prompt_async");
+        let text = body
+            .as_ref()
+            .and_then(|b| b.get("parts"))
+            .and_then(|p| p.as_array())
+            .and_then(|a| a.first())
+            .and_then(|p| p.get("text"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
+        let s = store.get();
+        maybe_auto_title(opencode, sid, &text, s.opencode_model.clone(), s.opencode_variant.clone()).await;
+    }
+    let s = store.get();
+    opencode_request(
+        opencode,
+        method,
+        &path_clean,
+        body,
+        s.opencode_model.clone(),
+        s.opencode_variant.clone(),
+    )
+    .await
 }
 
 /// 指令转发到嵌入的 opencode 引擎
@@ -566,10 +596,10 @@ async fn custom_command(
     }
     // 可用模型列表（手机端模型选择器用）
     if m == "GET" && path == "/agent/models" {
-        eprintln!("[engine] 📋 收到 /agent/models 请求");
+        lq_log!("[engine] 📋 收到 /agent/models 请求");
         let mut oc = opencode.lock().await;
         if !oc.running() {
-            eprintln!("[engine] ❌ /agent/models: opencode 未启动");
+            lq_log!("[engine] ❌ /agent/models: opencode 未启动");
             return Err("opencode 未启动".into());
         }
         let r = oc.request("GET", "/provider", None).await?;
@@ -577,7 +607,7 @@ async fn custom_command(
         let provider = r.get("data").unwrap_or(&Value::Null);
         let models = extract_models(provider);
         let count = models.as_array().map(|a| a.len()).unwrap_or(0);
-        eprintln!("[engine] ✅ /agent/models: 返回 {count} 个模型");
+        lq_log!("[engine] ✅ /agent/models: 返回 {count} 个模型");
         return Ok(models);
     }
     // 切换工作目录（手机端目录浏览器选择后调用）
@@ -602,7 +632,7 @@ async fn custom_command(
         if let Err(e) = r {
             return Err(format!("目录已保存，但引擎重启失败: {e}"));
         }
-        eprintln!("[engine] 📂 工作目录已切换: {dir}");
+        lq_log!("[engine] 📂 工作目录已切换: {dir}");
         return Ok(json!({"dir": dir}));
     }
     Err(format!("未知指令: {m} {path}"))
@@ -633,10 +663,15 @@ fn extract_models(provider_resp: &Value) -> Value {
                         .get("name")
                         .and_then(|n| n.as_str())
                         .unwrap_or(mid);
+                    let variants = minfo
+                        .get("variants")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
                     models.push(json!({
                         "providerID": pid,
                         "modelID": mid,
                         "name": name,
+                        "variants": variants,
                     }));
                 }
             }

@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "net.zhileai.lingque",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "node scripts/fetch-opencode.mjs && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && node scripts/fetch-opencode.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -30,6 +30,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": [
+      "resources/opencode/opencode.exe",
+      "resources/opencode/LICENSE"
+    ],
     "macOS": {
       "signingIdentity": "Apple Development: 2857824134@qq.com (GR825C3992)"
     },

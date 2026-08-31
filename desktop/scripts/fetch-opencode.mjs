@@ -32,7 +32,9 @@ const LICENSE_SRC_TARGET = path.join(
 const platformMap = { darwin: "darwin", linux: "linux", win32: "windows" }
 const archMap = { x64: "x64", arm64: "arm64", arm: "arm" }
 const platform = platformMap[os.platform()] ?? os.platform()
-const arch = archMap[os.arch()] ?? os.arch()
+// OPENCODE_TARGET_ARCH=x64/arm64 可覆盖目标架构（交叉打包 macOS 时用）
+const arch = archMap[process.env.OPENCODE_TARGET_ARCH] ?? archMap[os.arch()] ?? os.arch()
+const cross = process.env.OPENCODE_TARGET_ARCH !== undefined && arch !== archMap[os.arch()]
 const sourceBinary = platform === "windows" ? "opencode.exe" : "opencode"
 const base = `opencode-${platform}-${arch}`
 
@@ -60,7 +62,8 @@ function supportsAvx2() {
 }
 
 function candidatePackageNames() {
-  const baseline = arch === "x64" && !supportsAvx2()
+  // 交叉构建时目标机不可探测（本机 sysctl 无效），macOS x64 均按 AVX2 处理
+  const baseline = !cross && arch === "x64" && !supportsAvx2()
   if (arch === "x64") return baseline ? [`${base}-baseline`, base] : [base, `${base}-baseline`]
   return [base]
 }
@@ -86,17 +89,34 @@ function fetchMeta() {
 function tryInstall(name, version) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-fetch-"))
   try {
-    const r = run("npm", [
-      "install",
+    // npm pack 直取 tarball 解包：不受 npm 本机 cpu/os 过滤限制（交叉打包必需）
+    let r = run("npm", [
+      "pack",
       "--ignore-scripts",
-      "--no-save",
       "--loglevel=error",
-      "--prefix",
+      "--pack-destination",
       tmp,
       `${name}@${version}`,
     ])
+    if (r.status !== 0) {
+      r = run("npm", [
+        "pack",
+        "--ignore-scripts",
+        "--loglevel=error",
+        "--pack-destination",
+        tmp,
+        "--registry=https://registry.npmjs.org",
+        `${name}@${version}`,
+      ])
+    }
     if (r.status !== 0) return null
-    const bin = path.join(tmp, "node_modules", name, "bin", sourceBinary)
+    const tgz = fs.readdirSync(tmp).find((f) => f.endsWith(".tgz"))
+    if (!tgz) return null
+    const pkgDir = path.join(tmp, "pkg")
+    fs.mkdirSync(pkgDir, { recursive: true })
+    const t = run("tar", ["-xzf", path.join(tmp, tgz), "-C", pkgDir])
+    if (t.status !== 0) return null
+    const bin = path.join(pkgDir, "package", "bin", sourceBinary)
     if (!fs.existsSync(bin)) return null
     const data = fs.readFileSync(bin)
     return { data, bin }
@@ -110,8 +130,18 @@ function verify(bin) {
   return r.status === 0
 }
 
+// 交叉校验：Mach-O 小端头 + 期望架构（arm64 / x86_64）
+function verifyCross(bin) {
+  const b = fs.readFileSync(bin)
+  if (b.length < 12 || b.toString("latin1", 0, 4) !== "\xcf\xfa\xed\xfe") return false
+  const cpu = b.readUInt32LE(4) // 小端 Mach-O：cputype 直接读
+  const want = arch === "x64" ? 0x01000007 : 0x0100000c // CPU_TYPE_X86_64 / ARM64
+  return cpu === want
+}
+
 function main() {
-  if (fs.existsSync(TARGET) && verify(TARGET)) {
+  // 交叉模式下目标二进制与本机架构不同，无法在本机执行校验；改用文件类型头判断
+  if (fs.existsSync(TARGET) && (cross ? verifyCross(TARGET) : verify(TARGET))) {
     console.log("[opencode] 已存在可用的 opencode 二进制，跳过下载:", TARGET)
     return
   }

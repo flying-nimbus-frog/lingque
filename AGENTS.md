@@ -20,7 +20,8 @@
 - 产品名：`灵雀 Lingque`（包名 `net.zhileai.lingque`，个人 Team `6UMHQGZ6C6`）。
 - 构建：`flutter analyze` 零问题后 `flutter build ios --release`。
 - **安装一律用升级式**（`xcrun devicectl device install app`，不卸载），否则登录态（shared_preferences）会丢；禁止自定义 uninstall 后再装。
-- 免费开发者证书有效期 7 天，到期需重新签名安装。
+- **Apple Developer 个人付费账号**（$99/年，Team `6UMHQGZ6C6`，邮箱 2857824134@qq.com）——支持 TestFlight 与 App Store 上架能力；
+  安装包 profile 有效期为一年（非 7 天），到期需重新生成签名安装。
 
 ## 手机远控要点
 
@@ -44,7 +45,31 @@
 | 重启 | `pkill -f Lingque && open /Applications/Lingque.app` |
 | 排障文档 | 打包/白屏/`failed to run xattr` 等问题优先看 `docs/DESKTOP-TROUBLESHOOTING.md` |
 | Xcode Team | `6UMHQGZ6C6` |
-| 证书 | `Apple Development: 2857824134@qq.com`（免费，7天有效） |
+| 证书 | `Apple Development: 2857824134@qq.com`（**Apple Developer 个人付费账号 $99/年**，证书一年有效） |
+
+#### dmg 双架构构建（Apple Silicon + Intel，2026-08 已验证）
+
+- **arm64**（本机默认）：`cd desktop && PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" npx tauri build`
+  → `src-tauri/target/release/bundle/dmg/Lingque_<版本>_aarch64.dmg`
+- **Intel x86_64**（本机交叉编译，无需 Intel 电脑）：
+  ```bash
+  rustup target add x86_64-apple-darwin
+  cd desktop && OPENCODE_TARGET_ARCH=x64 PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" \
+    npx tauri build --target x86_64-apple-darwin
+  ```
+  → `src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/Lingque_<版本>_x64.dmg`
+  **注意 Tauri 产物命名是 `x64`（不是 `x86_64`）**，官网下载链接必须同名。
+- **fetch-opencode.mjs 交叉支持**（已实现，勿回退）：
+  - `OPENCODE_TARGET_ARCH` 覆盖目标架构；交叉模式关掉 avx2/baseline 判断（本机 sysctl 探测不到目标机 CPU）
+  - 交叉时用 `verifyCross`（Mach-O 头读 cputype）替代实跑 `--version`（x64 二进制在 arm64 上跑不了）
+  - 下载用 `npm pack` 解包：`npm install` 会按本机 cpu 报 `notsup Valid cpu: x64 / Actual cpu: arm64`
+  - 交叉构建后本机 `resources/opencode/opencode.exe` 变成 x64；下次本机构建 beforeBuild 会自动重拉 arm64（勿手工干预）
+- **GitHub Actions 兜底**（`.github/workflows/build-dmg.yml`，tag `v*` 或手动触发；macos-13=x64 / macos-14=arm64 矩阵）：
+  - 踩过两个坑：① 忘了 `npm ci` → `npx tauri` not found（现在有了）；② 云端无本机证书 →
+    `tauri.conf.json` 的 `signingIdentity` 报 keychain 找不到 → 必须 `--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'` ad-hoc 签名
+- **官网发布**：dmg 复制到 `~/PycharmProjects/myprd/lingque-website/public/downloads/`（同名替换）并同步该站
+  `src/pages/index.astro` 的 `downloads` 数组与 `src/layouts/Layout.astro` 下载链接；发布流程见该站 `AGENTS.md`
+  （挂载式部署：`npm run build` → rsync `dist/` → `docker compose up -d`，秒级，勿再重建镜像）
 
 配置文件关键字段：
 ```json
@@ -90,7 +115,7 @@
 | Device UUID | `9C393A20-05E0-5B46-9CF9-05BC753C2711`（iPhone 16） |
 | analyze | `cd mobile && flutter analyze`（必须零问题再构建） |
 
-**构建注意：** `ios/Runner/Runner.entitlements` 中 `aps-environment` 与免费证书不兼容，构建前需临时移除，构建后恢复：
+**构建注意：** `ios/Runner/Runner.entitlements` 中 `aps-environment` 与当前「未配置 Push 能力的签名档案」不兼容（付费账号本可申请推送，推送开启前按此流程），构建前需临时移除，构建后恢复：
 ```bash
 # 构建前
 cat > ios/Runner/Runner.entitlements << 'EOF'

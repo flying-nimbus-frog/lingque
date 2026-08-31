@@ -18,22 +18,8 @@ dist/
 # 数据库与本地配置（含账号数据，勿提交）
 relay.db*
 relay/relay.db*
-companion/companion.json
+*.env
+.env.*
 
-# Flutter
-mobile/.dart_tool/
-mobile/build/
-mobile/.flutter-plugins*
-mobile/ios/Pods/
-mobile/ios/.symlinks/
-mobile/android/.gradle/
-mobile/android/local.properties
-mobile/*.iml
-
-# 日志
-logs/
-*.log
-.env
-
-# 旧 git 历史备份
-.git.bak/
+# Android 构建产物（gradle 输出；密钥在 ~/.secrets，勿入库）
+mobile/android/build/

@@ -23,7 +23,7 @@ flutter pub get
 flutter run      # 选择目标设备（模拟器或真机）
 ```
 
-真机运行需：iOS 用 Xcode 签名（个人免费账号即可），Android 开 USB 调试；或 `flutter run -d <device>`。
+真机运行需：iOS 用 Xcode 签名（个人付费开发者账号（$99/年）直装调试，免费账号亦可开发调试但 7 天签名限制），Android 开 USB 调试；或 `flutter run -d <device>`。
 
 ## 三、使用流程
 

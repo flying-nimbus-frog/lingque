@@ -1,0 +1,49 @@
+name: Build DMG (Apple Silicon & Intel)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-13
+            target: x86_64
+          - runner: macos-14
+            target: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Build DMG
+        run: |
+          cd desktop
+          PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" npx tauri build
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lingque-${{ matrix.target }}
+          path: desktop/src-tauri/target/release/bundle/dmg/*.dmg
+
+      - name: Attach to Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Lingque ${{ github.ref_name }}
+          files: desktop/src-tauri/target/release/bundle/dmg/*.dmg

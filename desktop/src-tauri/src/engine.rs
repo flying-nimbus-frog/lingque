@@ -17,6 +17,14 @@ static PENDING_PERMS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::
 /// 与中继连接的真实状态（唯一真源：UI 的「设备 · 在线/离线」只读它）
 pub static ONLINE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// 账号退出登录时唤醒 engine 断开设备通道。
+/// 用 notify_waiters（不带 permit）：仅在有人等待时生效，无等待者时通知直接丢失，
+/// 不会误伤后续连接。
+pub static KICK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub fn kick_ws() {
+    KICK.notify_waiters();
+}
 /// 已完成自动命名的会话（避免反复 PATCH）
 static TITLED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
@@ -172,7 +180,8 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
         }
 
         // ---------- 设备在线阶段 ----------
-        if s.paired() {
+        // 未登录时不连中继（配对状态保留，重新登录后自动恢复在线）
+        if s.paired() && !s.token.is_empty() {
             // 断线时丢弃积压事件，防止内存膨胀
             if ws_sink.is_none() {
                 while agent_rx.try_recv().is_ok() {}
@@ -235,10 +244,19 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
                         }),
                         None => Box::pin(std::future::pending()),
                     };
+                let kick_fut: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> =
+                    Box::pin(KICK.notified());
                 tokio::select! {
                     msg = recv_relay => {
                         match msg {
-                            Some(v) => handle_relay_msg(sink, &v, &opencode, &store).await,
+                            Some(v) => {
+                                if store.get().token.is_empty() {
+                                    // 账号已退出登录：不再处理手机端指令，直接断开
+                                    disconnected = true;
+                                } else {
+                                    handle_relay_msg(sink, &v, &opencode, &store).await;
+                                }
+                            }
                             None => disconnected = true,
                         }
                     }
@@ -280,6 +298,10 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
                     }
                     _ = ping_fut => {
                         let _ = sink.send(WsMessage::Text(r#"{"type":"ping"}"#.into())).await;
+                    }
+                    _ = kick_fut => {
+                        // 账号退出登录（kick_ws）：断开设备通道，循环重判后不再重连
+                        disconnected = true;
                     }
                 }
             }

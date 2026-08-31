@@ -98,7 +98,8 @@ pub async fn register_device(
     serde_json::from_value(body).map_err(|e| e.to_string())
 }
 
-/// 退出登录时同步删除中继上的设备记录，释放免费额度。
+/// 删除中继上的设备记录（仅「解绑设备」调用，释放免费额度）。
+/// 注意：退出登录不删除记录，只断开连接（见 engine::kick_ws），保留重登录免配对。
 /// 失败（设备在线/记录不存在/网络异常）时由调用方忽略，仅清本地。
 pub async fn delete_device(base: &str, token: &str, device_id: &str) -> Result<(), String> {
     let url = format!("{}/api/devices/{}", base, device_id);

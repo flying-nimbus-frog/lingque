@@ -30,9 +30,10 @@ jobs:
         with:
           workspaces: desktop/src-tauri
 
-      - name: Build DMG
+      - name: Install deps & Build DMG
         run: |
           cd desktop
+          npm ci
           PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" npx tauri build
 
       - name: Upload DMG artifact

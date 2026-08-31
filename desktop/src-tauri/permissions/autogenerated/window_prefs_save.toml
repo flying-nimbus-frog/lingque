@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-window-prefs-save"
+description = "Enables the window_prefs_save command without any pre-configured scope."
+commands.allow = ["window_prefs_save"]
+
+[[permission]]
+identifier = "deny-window-prefs-save"
+description = "Denies the window_prefs_save command without any pre-configured scope."
+commands.deny = ["window_prefs_save"]

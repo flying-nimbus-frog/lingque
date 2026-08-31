@@ -48,6 +48,8 @@ pub struct OpenCodeAgent {
     pub port: u16,
     pub child: Option<Child>,
     password: String,
+    /// 随 app bundle 分发的 opencode 可执行（开箱即用）；为空则回退到用户已安装的
+    bundled_bin: Option<PathBuf>,
 }
 
 fn auth_header(password: &str) -> String {
@@ -64,7 +66,13 @@ impl OpenCodeAgent {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0)),
+            bundled_bin: None,
         }
+    }
+
+    /// 设置随 bundle 分发的 opencode 可执行位置（app 资源目录内）
+    pub fn set_bundled_bin(&mut self, path: PathBuf) {
+        self.bundled_bin = Some(path);
     }
 
     pub fn password(&self) -> &str {
@@ -111,7 +119,13 @@ impl OpenCodeAgent {
     }
 
     pub async fn start(&mut self, dir: &str) -> Result<(), String> {
-        let bin = find_opencode().ok_or("未找到 opencode，请先安装（bun install -g opencode-ai）")?;
+        // 优先使用随 bundle 分发的 opencode；否则回退用户已安装的
+        let bin = self
+            .bundled_bin
+            .clone()
+            .filter(|p| p.exists())
+            .or_else(find_opencode)
+            .ok_or("未找到 opencode，请先安装（bun install -g opencode-ai）")?;
         if let Some(child) = &mut self.child {
             if child.try_wait().ok().flatten().is_none() {
                 return Ok(()); // 已在运行
@@ -134,8 +148,12 @@ impl OpenCodeAgent {
             "--log-level", "DEBUG",
         ])
         .current_dir(&cwd)
-        .env("OPENCODE_SERVER_PASSWORD", &self.password)
         .env("OPENCODE_CLIENT", "opencode-remote-desktop")
+        // 清除父进程环境里可能继承的认证/禁用变量（如官方 OpenCode.app 注入的），
+        // 保证我们的 opencode serve：免认证（仅 loopback）+ 内嵌 Web UI 可用（iframe 依赖）
+        .env_remove("OPENCODE_SERVER_PASSWORD")
+        .env_remove("OPENCODE_SERVER_USERNAME")
+        .env_remove("OPENCODE_DISABLE_EMBEDDED_WEB_UI")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("启动失败: {e}"))?;

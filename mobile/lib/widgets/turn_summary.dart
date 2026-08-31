@@ -80,34 +80,35 @@ class TurnSummaryRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 思考/工具合并为一个胶囊（点击进入同一个详情面板）
+    // 思考/工具收缩为一个小水滴圆点（点击打开详情面板），低调不扎眼
     final hasR = summary.hasReasoning;
     final hasT = summary.hasTools;
     if (!hasR && !hasT) return const SizedBox.shrink();
-    final label = hasR && hasT
-        ? '💭 思考 · 🛠 工具×${summary.tools.length}'
-        : hasR
-            ? '💭 思考'
-            : '🛠 工具×${summary.tools.length}';
     return Padding(
       padding: const EdgeInsets.only(top: 4, bottom: 2),
       child: Row(
         children: [
           InkWell(
             onTap: onTap,
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEAF2FF),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFB6D4FF)),
+            borderRadius: BorderRadius.circular(14),
+            child: Tooltip(
+              message: hasR && hasT
+                  ? '思考与工具'
+                  : hasR
+                      ? '思考'
+                      : '工具',
+              child: Container(
+                width: 28,
+                height: 28,
+                decoration: const BoxDecoration(
+                  color: Color(0xFFF2F4F7),
+                  shape: BoxShape.circle,
+                ),
+                child: const Center(
+                  child: Icon(Icons.build_outlined,
+                      size: 14, color: Color(0xFF57606A)),
+                ),
               ),
-              child: Text(label,
-                  style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF1F6FEB))),
             ),
           ),
           if (trailingText != null) ...[

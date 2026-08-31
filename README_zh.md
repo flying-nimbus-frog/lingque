@@ -2,7 +2,7 @@
 
 <p align="center"><img src="assets/banner.png" alt="灵雀横幅" width="100%"></p>
 
-**保护腰椎。躺着也能指挥 AI 写代码。**
+**躺着编程，保护腰椎。**
 
 Lingque 让你离开电脑椅，用手机遥控本地的 OpenCode 继续干活——派活、看进度、批准权限，躺沙发上就行。解放你的腰和脖子。
 

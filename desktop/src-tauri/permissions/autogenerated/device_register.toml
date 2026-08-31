@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-device-register"
+description = "Enables the device_register command without any pre-configured scope."
+commands.allow = ["device_register"]
+
+[[permission]]
+identifier = "deny-device-register"
+description = "Denies the device_register command without any pre-configured scope."
+commands.deny = ["device_register"]

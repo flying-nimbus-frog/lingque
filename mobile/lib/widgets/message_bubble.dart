@@ -325,7 +325,7 @@ class _MessageBubbleState extends State<MessageBubble> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.88),
           decoration: BoxDecoration(
-            color: isUser ? const Color(0xFF1F6FEB) : const Color(0xFFF2F3F5),
+            color: isUser ? const Color(0xFF95EC69) : const Color(0xFFF2F3F5),
             borderRadius: BorderRadius.circular(14),
           ),
           child: Column(
@@ -336,7 +336,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                     ? Text(
                         _bodyText,
                         style: const TextStyle(
-                            fontSize: 15, height: 1.5, color: Colors.white),
+                            fontSize: 15, height: 1.5, color: Color(0xFF1F2328)),
                       )
                     : _CollapsibleAnswer(
                         text: _bodyText,

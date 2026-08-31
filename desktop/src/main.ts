@@ -69,31 +69,11 @@ function refreshStatus() {
   pairBtn.textContent = pending ? "重新出码" : "出配对码";
   $("btn-device-unbind").classList.toggle("hidden", !paired && !pending);
   $("pairing-box").classList.toggle("hidden", !pending);
-
-  // Agent 按钮
-  const startBtn = $("btn-agent-start") as HTMLButtonElement;
-  const stopBtn = $("btn-agent-stop") as HTMLButtonElement;
-  startBtn.disabled = agentRunning;
-  stopBtn.disabled = !agentRunning;
-}
-
-// ---------- 日志 ----------
-function logLine(line: string) {
-  const view = $("log-view");
-  view.textContent += `${new Date().toLocaleTimeString()}  ${line}\n`;
-  view.scrollTop = view.scrollHeight;
 }
 
 // ---------- 页签 ----------
-function switchTab(name: "device" | "agent" | "log") {
-  for (const t of ["device", "agent", "log"] as const) {
-    $(`tab-${t}`).classList.toggle("active", t === name);
-    $(`pane-${t}`).classList.toggle("active", t === name);
-  }
-}
-$("tab-device").onclick = () => switchTab("device");
-$("tab-agent").onclick = () => switchTab("agent");
-$("tab-log").onclick = () => switchTab("log");
+// 「设备」为唯一主面板；「对话」为独立 opencode 窗口入口（见 initDialog）
+$("btn-open-dialog").onclick = () => openDialog();
 
 // ---------- 账号 ----------
 function applyLogin(user: any) {
@@ -131,7 +111,7 @@ $("btn-register").onclick = async () => {
 
 $("btn-logout").onclick = async () => {
   try {
-    await invoke("device_unbind");
+    await invoke("account_logout");
     st = { ...st, loggedIn: false, paired: false, pending: false };
     $("account-msg").textContent = "已退出登录";
     refreshStatus();
@@ -164,32 +144,17 @@ $("btn-device-unbind").onclick = async () => {
   }
 };
 
-// ---------- Agent ----------
-$("btn-agent-start").onclick = async () => {
+// ---------- 对话（独立原生窗口加载官方 opencode UI，本地直连、不依赖手机） ----------
+async function openDialog() {
   try {
-    await invoke("agent_start");
-    st = { ...st, agentRunning: true };
-    $("agent-msg").textContent = "✅ opencode 已启动";
-    refreshStatus();
+    await invoke("open_dialog");
   } catch (e) {
-    $("agent-msg").textContent = `❌ ${e}`;
+    console.error(e);
   }
-};
-
-$("btn-agent-stop").onclick = async () => {
-  try {
-    await invoke("agent_stop");
-    st = { ...st, agentRunning: false };
-    $("agent-msg").textContent = "🛑 opencode 已停止";
-    refreshStatus();
-  } catch (e) {
-    $("agent-msg").textContent = `❌ ${e}`;
-  }
-};
+}
 
 // ---------- 初始化 ----------
 async function init() {
-  listen<string>("log", (e) => logLine(e.payload));
   listen("engine-status", (e) => {
     st = { ...st, ...(e.payload as Partial<St>) };
     refreshStatus();
@@ -209,13 +174,6 @@ async function init() {
     st = { ...st, ...s };
     refreshStatus();
   } catch (_) {}
-
-  try {
-    const d = (await invoke("agent_detect")) as { running: boolean };
-    $("agent-detect").textContent = d.running ? "opencode · 运行中" : "opencode · 已停止";
-  } catch (e) {
-    $("agent-detect").textContent = `❌ ${e}`;
-  }
 }
 
 init();

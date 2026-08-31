@@ -136,18 +136,12 @@ def register(body: RegisterIn, request: Request):
     user = db.create_user(email, pwd_hash, salt)
     if user is None:
         raise HTTPException(409, "Email already registered")
-    # 发送邮箱验证邮件（未配置 SMTP 时链接打印到日志）
-    vt = create_one_time_token(user["id"], "verify", 24 * 3600)
-    mailer.send_mail(
-        email,
-        "Lingque email verification",
-        f"欢迎注册 Lingque！请点击以下链接完成邮箱验证（24 小时内有效）：\n\n{mailer.build_verify_url(vt)}",
-    )
-    ver = 0
+    # 免邮箱验证：注册即视为已验证
+    db.mark_email_verified(user["id"])
+    ver = 1
     return {
         "token": create_token(user["id"], ver),
-        "user": {**user, "emailVerified": False},
-        "verificationSent": mailer.enabled(),
+        "user": db.get_user(user["id"]),
     }
 
 

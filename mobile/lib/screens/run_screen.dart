@@ -8,6 +8,7 @@ import '../widgets/message_bubble.dart';
 import '../widgets/permission_card.dart';
 import '../widgets/stuck_panel.dart';
 import '../widgets/turn_summary.dart';
+import '../widgets/ai_consent.dart';
 import 'chat_screen.dart';
 import 'files_screen.dart';
 import 'me_screen.dart';
@@ -58,8 +59,10 @@ class _RunScreenState extends State<RunScreen> {
   String _serverDir = ''; // 引擎真实 cwd（/agent/status 返回）
   bool _dirStale = false; // 展示目录 ≠ 引擎真实目录时置位（新建会话前需先切换）
   String _selectedModel = ''; // 当前选中 "providerID/modelID"
-  String _variant = 'high'; // 用户选择的思考力度 off/low/high/max
+  String _variant = ''; // 思考力度：从所选模型 variants 生成；空 = 用模型默认
   List<Map<String, dynamic>> _models = []; // 可用模型列表
+  List<String> _variantKeys = []; // 当前模型的 variant 键（如 low/high/max）
+  List<String> _variantLabels = []; // 对应中文（低/高/最高）
 
   // 会话（发送目标）
   List<Session> _sessions = [];
@@ -152,6 +155,7 @@ class _RunScreenState extends State<RunScreen> {
         if (rm.ok && rm.data is List) {
           setState(() {
             _models = (rm.data as List).cast<Map<String, dynamic>>();
+            _syncVariants();
           });
         }
       } catch (_) {}
@@ -203,10 +207,93 @@ class _RunScreenState extends State<RunScreen> {
     }
   }
 
-  /// 思考力度显示文案
-  String _variantLabel(String v) {
+  /// 顶部「⋯」菜单分发（微信式：把次级功能收进更多）
+  Future<void> _openMoreMenu(int v) async {
+    final device = _liveDevice;
     switch (v) {
+      case 4:
+        await _openDevicePicker();
+      case 5:
+        if (device != null && device.online) {
+          await Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => FilesScreen(
+              app: widget.app,
+              device: device,
+              startPath: _agentDir,
+            ),
+          ));
+        }
+      case 6:
+        await _load();
+      case 7:
+        await showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.white,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+          ),
+          builder: (_) => SizedBox(
+            height: MediaQuery.of(context).size.height * 0.88,
+            child: MeScreen(app: widget.app),
+          ),
+        );
+    }
+  }
+
+  /// 输入栏「＋」菜单（微信式：新建 / 会话 / 目录）
+  Future<void> _openInputMenu(int v) async {
+    switch (v) {
+      case 0:
+        await _newSession();
+      case 1:
+        await _pickSession();
+      case 2:
+        await _openDirPicker();
+    }
+  }
+
+  Future<void> _openDevicePicker() async {
+    final devices = widget.app.devices;
+    if (devices.length <= 1) return;
+    final id = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final d in devices)
+              ListTile(
+                leading: Icon(
+                  d.online ? Icons.desktop_mac : Icons.desktop_mac_outlined,
+                  color: d.online ? Colors.green : Colors.grey,
+                ),
+                title: Text(d.name, style: const TextStyle(fontSize: 14)),
+                onTap: () => Navigator.pop(ctx, d.id),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (id == null) return;
+    setState(() {
+      _device = widget.app.devices.firstWhere((d) => d.id == id);
+      _current = null;
+      _items.clear();
+      _loading = true;
+    });
+    await _load();
+  }
+
+  /// 思考力度中文文案（opencode variant 键 → 中文）
+  String _variantCn(String k) {
+    switch (k) {
       case 'off':
+      case 'none':
         return '关';
       case 'low':
         return '低';
@@ -215,11 +302,78 @@ class _RunScreenState extends State<RunScreen> {
       case 'max':
         return '最高';
       default:
-        return '高';
+        return k;
     }
   }
 
-  /// 模型选择：bottom sheet + 搜索框 + 按 provider 分组
+  /// 按当前所选模型的 variants 同步思考档位；档位随模型变化（deepseek 为 low/high/max）
+  void _syncVariants() {
+    _variantKeys = [];
+    _variantLabels = [];
+    if (_selectedModel.isNotEmpty) {
+      for (final m in _models) {
+        final pid = (m['providerID'] ?? '').toString();
+        final mid = (m['modelID'] ?? '').toString();
+        if ('$pid/$mid' == _selectedModel) {
+          final vs = m['variants'];
+          if (vs is Map) {
+            for (final k in vs.keys.cast<String>()) {
+              _variantKeys.add(k);
+              _variantLabels.add(_variantCn(k));
+            }
+          }
+          break;
+        }
+      }
+    }
+    // 若当前所选思考档位不在该模型支持范围内，回退到「默认」
+    if (_variant.isNotEmpty && !_variantKeys.contains(_variant)) {
+      _variant = '';
+    }
+  }
+
+  /// 顶部信息：当前模型 + 思考档位（只读展示；修改走「⋯」菜单）
+  /// 思考档位选择弹窗：默认 + 所选模型支持的 variants
+  Future<void> _openVariantPicker() async {
+    final v = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              dense: true,
+              leading: Icon(Icons.psychology_outlined, size: 18),
+              title: Text('思考力度',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+            ),
+            ListTile(
+              dense: true,
+              title:
+                  const Text('思考：默认', style: TextStyle(fontSize: 14)),
+              trailing: _variant.isEmpty ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(ctx, ''),
+            ),
+            for (var i = 0; i < _variantKeys.length; i++)
+              ListTile(
+                dense: true,
+                title: Text('思考：${_variantLabels[i]}',
+                    style: const TextStyle(fontSize: 14)),
+                trailing: _variant == _variantKeys[i]
+                    ? const Icon(Icons.check)
+                    : null,
+                onTap: () => Navigator.pop(ctx, _variantKeys[i]),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (v != null && mounted) setState(() => _variant = v);
+  }
+
   Future<void> _openModelPicker() async {
     final picked = await showModalBottomSheet<String>(
       context: context,
@@ -233,7 +387,12 @@ class _RunScreenState extends State<RunScreen> {
       ),
     );
     if (picked != null && picked.isNotEmpty) {
-      if (mounted) setState(() => _selectedModel = picked);
+      if (mounted) {
+        setState(() {
+          _selectedModel = picked;
+          _syncVariants();
+        });
+      }
     }
   }
 
@@ -264,6 +423,7 @@ class _RunScreenState extends State<RunScreen> {
           _items.add(item);
         }
       }
+      _items.sort((a, b) => a.time.compareTo(b.time));
       _trim();
     });
   }
@@ -527,6 +687,9 @@ class _RunScreenState extends State<RunScreen> {
     if (text.isEmpty || _state == '运行中') return;
     final device = _liveDevice;
     if (device == null) return;
+    // 隐私合规：发送数据前征询用户同意（Guideline 5.1.1/5.1.2）
+    final consented = await ensureAiDataConsent(context);
+    if (!consented) return;
     if (!widget.app.wsAlive.value) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -808,7 +971,7 @@ class _RunScreenState extends State<RunScreen> {
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
-      _scroll.animateTo(0,
+      _scroll.animateTo(_scroll.position.maxScrollExtent,
           duration: const Duration(milliseconds: 120), curve: Curves.easeOut);
     });
   }
@@ -846,152 +1009,65 @@ class _RunScreenState extends State<RunScreen> {
                             color: stateColor, shape: BoxShape.circle),
                       ),
                       const SizedBox(width: 5),
-                      Text(_state,
-                          style: const TextStyle(
-                              fontSize: 11, color: Color(0xFF57606A))),
-                      if (_models.isNotEmpty || _selectedModel.isNotEmpty)
-                        GestureDetector(
-                          onTap: _openModelPicker,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  _selectedModel.isEmpty
-                                      ? '选模型'
-                                      : _selectedModel.split('/').last,
-                                  style: const TextStyle(
-                                      fontSize: 11,
-                                      color: Color(0xFF1F6FEB)),
-                                ),
-                                const Icon(Icons.arrow_drop_down,
-                                    size: 14, color: Color(0xFF1F6FEB)),
-                              ],
-                            ),
-                          ),
-                        ),
-                      if (_models.isNotEmpty || _selectedModel.isNotEmpty)
-                        PopupMenuButton<String>(
-                          onSelected: (v) => setState(() => _variant = v),
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(value: 'off', child: Text('思考: 关', style: TextStyle(fontSize: 12))),
-                            PopupMenuItem(value: 'low', child: Text('思考: 低', style: TextStyle(fontSize: 12))),
-                            PopupMenuItem(value: 'high', child: Text('思考: 高', style: TextStyle(fontSize: 12))),
-                            PopupMenuItem(value: 'max', child: Text('思考: 最高', style: TextStyle(fontSize: 12))),
-                          ],
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Text('思考', style: TextStyle(fontSize: 11, color: Color(0xFF57606A))),
-                                Text(
-                                  _variantLabel(_variant),
-                                  style: const TextStyle(
-                                      fontSize: 11,
-                                      color: Color(0xFF1F6FEB)),
-                                ),
-                                const Icon(Icons.arrow_drop_down,
-                                    size: 14, color: Color(0xFF1F6FEB)),
-                              ],
-                            ),
-                          ),
-                        ),
-                      if (device != null && !device.online)
-                        const Text(' 设备离线',
-                            style: TextStyle(
-                                fontSize: 11, color: Colors.red)),
-                      const Spacer(),
-                      if (widget.app.devices.length > 1)
-                        PopupMenuButton<String>(
-                          tooltip: '切换设备',
-                          padding: EdgeInsets.zero,
-                          constraints:
-                              const BoxConstraints(minWidth: 36, minHeight: 36),
-                          iconSize: 16,
-                          onSelected: (id) {
-                            setState(() {
-                              _device = widget.app.devices
-                                  .firstWhere((d) => d.id == id);
-                              _current = null;
-                              _items.clear();
-                              _loading = true;
-                            });
-                            _load();
-                          },
-                          itemBuilder: (_) => [
-                            for (final d in widget.app.devices)
-                              PopupMenuItem(
-                                value: d.id,
-                                child: Row(children: [
-                                  Icon(
-                                      d.online
-                                          ? Icons.desktop_mac
-                                          : Icons.desktop_mac_outlined,
-                                      size: 16,
-                                      color: d.online
-                                          ? Colors.green
-                                          : Colors.grey),
-                                  const SizedBox(width: 8),
-                                  Text(d.name,
-                                      style: TextStyle(
-                                          fontSize: 13,
-                                          color: d.online
-                                              ? null
-                                              : Colors.grey)),
-                                ]),
+                      InkWell(
+                        onTap: _openModelPicker,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _selectedModel.isEmpty
+                                    ? '默认模型'
+                                    : _selectedModel.split('/').last,
+                                style: const TextStyle(
+                                    fontSize: 11, color: Color(0xFF1F6FEB)),
                               ),
-                          ],
-                        ),
-                      IconButton(
-                        tooltip: '浏览电脑文件',
-                        icon: const Icon(Icons.folder_open_outlined, size: 16),
-                        padding: EdgeInsets.zero,
-                        constraints:
-                            const BoxConstraints(minWidth: 34, minHeight: 34),
-                        onPressed: device == null || !device.online
-                            ? null
-                            : () => Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) => FilesScreen(
-                                      app: widget.app,
-                                      device: device,
-                                      startPath: _agentDir,
-                                    ),
-                                  ),
-                                ),
-                      ),
-                      IconButton(
-                        tooltip: '刷新',
-                        icon: const Icon(Icons.refresh, size: 16),
-                        padding: EdgeInsets.zero,
-                        constraints:
-                            const BoxConstraints(minWidth: 34, minHeight: 34),
-                        onPressed: _load,
-                      ),
-                      IconButton(
-                        tooltip: '设置',
-                        icon: const Icon(Icons.settings_outlined, size: 16),
-                        padding: EdgeInsets.zero,
-                        constraints:
-                            const BoxConstraints(minWidth: 34, minHeight: 34),
-                        onPressed: () => showModalBottomSheet<void>(
-                          context: context,
-                          isScrollControlled: true,
-                          backgroundColor: Colors.white,
-                          shape: const RoundedRectangleBorder(
-                            borderRadius: BorderRadius.vertical(
-                                top: Radius.circular(16)),
-                          ),
-                          builder: (_) => SizedBox(
-                            height:
-                                MediaQuery.of(context).size.height * 0.88,
-                            child: MeScreen(app: widget.app),
+                              const Icon(Icons.arrow_drop_down,
+                                  size: 14, color: Color(0xFF1F6FEB)),
+                            ],
                           ),
                         ),
+                      ),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        onTap: _openVariantPicker,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '思考:${_variant.isEmpty ? '默认' : _variantCn(_variant)}',
+                                style: const TextStyle(
+                                    fontSize: 11, color: Color(0xFF1F6FEB)),
+                              ),
+                              const Icon(Icons.arrow_drop_down,
+                                  size: 14, color: Color(0xFF1F6FEB)),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      PopupMenuButton<int>(
+                        tooltip: '更多',
+                        icon: const Icon(Icons.more_horiz, size: 20),
+                        onSelected: _openMoreMenu,
+                        itemBuilder: (_) => [
+                          if (widget.app.devices.length > 1)
+                            const PopupMenuItem(
+                                value: 4, child: Text('切换设备', style: TextStyle(fontSize: 13))),
+                          const PopupMenuItem(
+                              value: 5, child: Text('浏览文件', style: TextStyle(fontSize: 13))),
+                          const PopupMenuItem(
+                              value: 6, child: Text('刷新', style: TextStyle(fontSize: 13))),
+                          const PopupMenuItem(
+                              value: 7, child: Text('设置', style: TextStyle(fontSize: 13))),
+                        ],
                       ),
                     ],
                   ),
@@ -1093,51 +1169,61 @@ class _RunScreenState extends State<RunScreen> {
                                   p.type == 'tool'),
                             );
                             final render = <Object>[];
+                            final summaryFor = <String, TurnSummary>{};
+                            TurnSummary? curSummary;
+                            _RunMsg? bubble;
+                            void flushBubble() {
+                              if (bubble != null) {
+                                if (curSummary != null) {
+                                  summaryFor[bubble!.id] = curSummary!;
+                                }
+                                render.add(bubble!);
+                              }
+                              bubble = null;
+                              curSummary = null;
+                            }
                             for (var i = 0; i < _items.length; i++) {
                               final m = _items[i];
                               final s = summaries[i];
-                              if (s != null && s.hasAny) {
-                                // 回合最后一条有正文消息的时间（最右侧）
-                                var lastTime = 0;
-                                for (var j = i;
-                                    j < _items.length &&
-                                        _items[j].role != 'user';
-                                    j++) {
-                                  if (_items[j].parts.any((p) =>
-                                      p.type == 'text' &&
-                                      (p.text ?? '').isNotEmpty)) {
-                                    lastTime = _items[j].time;
-                                  }
-                                }
-                                // 会话标签与思考/工具胶囊同一行，标签最左
-                                render.add(TurnSummaryRow(
-                                  summary: s,
-                                  trailingText: lastTime > 0
-                                      ? fmtTime(lastTime)
-                                      : null,
-                                  onTap: () =>
-                                      showTurnSummarySheet(context, s),
-                                ));
-                              }
-                              // 只有正文的消息才渲染气泡；纯工具/思考消息不占行，
-                              // 否则工具执行错误时会产生空行堆积（屏幕一片白）
-                              if (!m.parts.any((p) =>
-                                  p.type == 'text' &&
-                                  (p.text ?? '').isNotEmpty)) {
+                              if (s != null && s.hasAny) curSummary = s;
+                              final hasText = m.parts.any((p) =>
+                                  p.type == 'text' && (p.text ?? '').isNotEmpty);
+                              if (m.role == 'user') {
+                                flushBubble();
+                                if (hasText) render.add(m); // 用户提问单独渲染
                                 continue;
                               }
-                              render.add(m);
+                              // 纯工具/思考消息不渲染（由 summary 呈现）
+                              if (!hasText) continue;
+                              // 同一回合的连续 AI 回复合并为一个气泡
+                              if (bubble == null) {
+                                bubble = _RunMsg(
+                                    id: m.id,
+                                    sessionId: m.sessionId,
+                                    role: m.role,
+                                    parts: List<Part>.from(m.parts),
+                                    time: m.time);
+                              } else {
+                                bubble = _RunMsg(
+                                    id: bubble!.id,
+                                    sessionId: bubble!.sessionId,
+                                    role: bubble!.role,
+                                    parts: [...bubble!.parts, ...m.parts],
+                                    time: bubble!.time);
+                              }
                             }
+                            flushBubble();
                             final showTyping =
                                 _state == '运行中' && render.isEmpty;
                             return ListView.builder(
                               controller: _scroll,
-                              reverse: true,
+                              reverse: false,
                               padding: const EdgeInsets.all(14),
                               itemCount:
                                   render.length + (showTyping ? 1 : 0),
                               itemBuilder: (_, i) {
-                                if (showTyping && i == 0) {
+                                // 非 reverse：index0=顶部（最早的对话），新消息在底部
+                                if (showTyping && i == render.length) {
                                   return const Align(
                                     alignment: Alignment.centerLeft,
                                     child: Padding(
@@ -1150,17 +1236,14 @@ class _RunScreenState extends State<RunScreen> {
                                     ),
                                   );
                                 }
-                                final idx = render.length -
-                                    1 -
-                                    i +
-                                    (showTyping ? 1 : 0);
-                                final obj = render[idx];
-                                if (obj is TurnSummaryRow) return obj;
+                                final obj = render[i];
                                 final m = obj as _RunMsg;
+                                final isLast = i == render.length - 1;
                                 return _RunItemView(
                                   item: m,
+                                  summary: summaryFor[m.id],
                                   running: _state == '运行中' &&
-                                      m.id == _items.last.id &&
+                                      isLast &&
                                       m.role == 'assistant',
                                 );
                               },
@@ -1178,67 +1261,24 @@ class _RunScreenState extends State<RunScreen> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // 新建 + 目录·会话 双段：输入框上方一行（新建放最左，远离发送按钮防误触）
-                      Row(
-                        children: [
-                          TextButton.icon(
-                            onPressed: _newSession,
-                            icon: const Icon(Icons.add,
-                                size: 15, color: Color(0xFF1F6FEB)),
-                            label: const Text('新建',
-                                style: TextStyle(
-                                    fontSize: 11, color: Color(0xFF1F6FEB))),
-                            style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 0),
-                                minimumSize: Size.zero,
-                                tapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap),
-                          ),
-                          const SizedBox(width: 4),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF2F6FF),
-                              borderRadius: BorderRadius.circular(8),
-                              border:
-                                  Border.all(color: const Color(0xFFDCE7FF)),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _SegTap(
-                                  icon: Icons.folder_outlined,
-                                  label: '目录',
-                                  value: _dirName(_agentDir),
-                                  onTap: _openDirPicker,
-                                ),
-                                Container(
-                                    width: 1,
-                                    height: 20,
-                                    color: const Color(0xFFDCE7FF)),
-                                _SegTap(
-                                  icon: _current == null
-                                      ? Icons.add_circle_outline
-                                      : Icons.chat_bubble_outline,
-                                  label: '会话',
-                                  value: _current == null
-                                      ? '新建会话'
-                                      : (_current!.title.isEmpty
-                                          ? '未命名会话'
-                                          : _current!.title),
-                                  onTap: _pickSession,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Spacer(),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
+                          PopupMenuButton<int>(
+                            tooltip: '更多',
+                            icon: const Icon(Icons.add_circle_outline,
+                                size: 22, color: Color(0xFF1F6FEB)),
+                            onSelected: _openInputMenu,
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(
+                                  value: 0, child: Text('新建会话', style: TextStyle(fontSize: 13))),
+                              PopupMenuItem(
+                                  value: 1, child: Text('会话列表', style: TextStyle(fontSize: 13))),
+                              PopupMenuItem(
+                                  value: 2, child: Text('工作目录', style: TextStyle(fontSize: 13))),
+                            ],
+                          ),
+                          const SizedBox(width: 4),
                           Expanded(
                             child: TextField(
                               controller: _input,
@@ -1449,74 +1489,61 @@ class _PickResult {
   const _PickResult(this.session, {this.enterChat = false});
 }
 
-/// 「目录 · 会话」双段控钮的一段：小标签 + 值，点击进入对应选择器
-class _SegTap extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String value;
-  final VoidCallback onTap;
-  const _SegTap({
-    required this.icon,
-    required this.label,
-    required this.value,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(label,
-                style: const TextStyle(
-                    fontSize: 10.5, color: Color(0xFF8C959F))),
-            const SizedBox(width: 4),
-            Icon(icon, size: 13, color: const Color(0xFF1F6FEB)),
-            const SizedBox(width: 3),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 118),
-              child: Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    fontSize: 11, color: Color(0xFF1F6FEB)),
-              ),
-            ),
-            const Icon(Icons.arrow_drop_down,
-                size: 13, color: Color(0xFF1F6FEB)),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 目录路径取末段显示（如 /a/b/c → c）
-String _dirName(String dir) {
-  final s = dir.trim();
-  if (s.isEmpty) return '未选择';
-  final segs = s.split(RegExp(r'[/\\]')).where((x) => x.isNotEmpty).toList();
-  return segs.isEmpty ? s : segs.last;
-}
 
 /// 单条运行消息：气泡（复用聊天气泡组件；会话标签在回合摘要行）
 class _RunItemView extends StatelessWidget {
   final _RunMsg item;
   final bool running;
-  const _RunItemView({required this.item, required this.running});
+  final TurnSummary? summary;
+  const _RunItemView({
+    required this.item,
+    required this.running,
+    this.summary,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return MessageBubble(
-      role: item.role,
-      parts: item.parts,
-      running: running,
+    final isUser = item.role == 'user';
+    if (isUser) {
+      // 用户消息右侧，左侧留白（微信式）
+      return Padding(
+        padding: const EdgeInsets.only(left: 40),
+        child: MessageBubble(
+          role: item.role,
+          parts: item.parts,
+          running: running,
+        ),
+      );
+    }
+    // AI 消息左侧：小水滴（代替 logo），有思考/工具时可点击查看过程
+    final drop = InkWell(
+      onTap: summary != null && summary!.hasAny
+          ? () => showTurnSummarySheet(context, summary!)
+          : null,
+      borderRadius: BorderRadius.circular(15),
+      child: const CircleAvatar(
+        radius: 15,
+        backgroundColor: Color(0xFFF2F4F7),
+        child: Icon(Icons.build_outlined,
+            size: 16, color: Color(0xFF57606A)),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(right: 40),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          drop,
+          const SizedBox(width: 8),
+          Expanded(
+            child: MessageBubble(
+              role: item.role,
+              parts: item.parts,
+              running: running,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

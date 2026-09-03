@@ -685,11 +685,18 @@ class _RunScreenState extends State<RunScreen> {
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _state == '运行中') return;
-    final device = _liveDevice;
-    if (device == null) return;
-    // 隐私合规：发送数据前征询用户同意（Guideline 5.1.1/5.1.2）
+    // 隐私合规：发送数据前征询用户同意（Guideline 5.1.1/5.1.2）。
+    // 放在设备检查之前，确保审核员未配对设备时也能看到该同意弹窗。
     final consented = await ensureAiDataConsent(context);
     if (!consented) return;
+    final device = _liveDevice;
+    if (device == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('尚未连接电脑设备，请先在「设备」页完成配对')));
+      }
+      return;
+    }
     if (!widget.app.wsAlive.value) {
       if (mounted) {
         ScaffoldMessenger.of(context)

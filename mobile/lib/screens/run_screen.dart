@@ -802,7 +802,13 @@ class _RunScreenState extends State<RunScreen> {
         'POST',
         '/session/${p.sessionId}/permissions/${p.permissionId}',
         {'response': response});
-    if (!r.ok && mounted) setState(() => _error = r.error);
+    if (!r.ok && mounted) {
+      final e = r.error ?? '';
+      // 该权限已被处理（比如其他端已答、或已随会话重启失效）：视同已答复，不再报错
+      final alreadyHandled = e.contains('Permission request not found') ||
+          (e.contains('404') && e.contains('/permissions/') && !e.contains('('));
+      setState(() => _error = alreadyHandled ? null : e);
+    }
   }
 
   // ---------- 会话切换 ----------

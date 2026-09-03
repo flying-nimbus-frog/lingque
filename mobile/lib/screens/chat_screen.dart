@@ -411,7 +411,11 @@ class _ChatScreenState extends State<ChatScreen> {
     final r = await widget.app.cmd(_did, 'POST',
         '/session/$_sid/permissions/${p.permissionId}', body);
     if (!r.ok && mounted) {
-      setState(() => _error = r.error);
+      final e = r.error ?? '';
+      // 该权限已被处理（比如其他端已答、或已随会话重启失效）：视同已答复，不再报错
+      final alreadyHandled = e.contains('Permission request not found') ||
+          (e.contains('404') && e.contains('/permissions/') && !e.contains('('));
+      setState(() => _error = alreadyHandled ? null : e);
     }
   }
 

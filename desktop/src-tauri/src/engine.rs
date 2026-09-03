@@ -392,6 +392,12 @@ async fn handle_relay_msg(
                 .get("error")
                 .and_then(|e| e.as_str())
                 .unwrap_or("");
+            // 权限答复指令（成功，或已被等价的未处理 404）之后：清理待审批缓存，避免卡片过期再补授权
+            if method == "POST" {
+                if let Some((sid, pid)) = parse_permission_reply_path(&path_clean) {
+                    prune_pending_perm(&sid, &pid);
+                }
+            }
             if ok {
                 lq_log!("[engine] ✅ 指令完成 {method} {path_clean} ({elapsed}ms)");
             } else {
@@ -404,6 +410,28 @@ async fn handle_relay_msg(
         }
         _ => {}
     }
+}
+
+/// 解析权限答复指令路径 `/session/{sid}/permissions/{pid}`
+fn parse_permission_reply_path(path: &str) -> Option<(String, String)> {
+    let p = path.split('?').next().unwrap_or(path);
+    let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() == 4 && parts[0] == "session" && parts[2] == "permissions" {
+        Some((parts[1].to_string(), parts[3].to_string()))
+    } else {
+        None
+    }
+}
+
+/// 从待审批缓存移除指定权限（权限已被答复，或 opencode 已不认它（404 同样视为已处理））
+fn prune_pending_perm(sid: &str, pid: &str) {
+    let mut perms = PENDING_PERMS.lock().unwrap();
+    perms.retain(|p| {
+        p.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null)
+            != Value::String(sid.to_string())
+            || p.pointer("/properties/id").cloned().unwrap_or(Value::Null)
+                != Value::String(pid.to_string())
+    });
 }
 
 pub async fn emit_status(

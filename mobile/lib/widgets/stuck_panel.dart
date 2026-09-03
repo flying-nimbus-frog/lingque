@@ -48,8 +48,12 @@ Future<bool> showStuckPanel(
           'response': resp
         });
         if (!r.ok && ctx.mounted) {
-          ScaffoldMessenger.of(ctx)
-              .showSnackBar(SnackBar(content: Text('授权失败: ${r.error}')));
+          final e = r.error ?? '';
+          final alreadyHandled = e.contains('Permission request not found') ||
+              (e.contains('404') && e.contains('/permissions/') && !e.contains('('));
+          ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+              content: Text(
+                  alreadyHandled ? '该授权已被处理，无需重复操作' : '授权失败: $e')));
         }
       },
       onAbort: () async {

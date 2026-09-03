@@ -222,11 +222,22 @@ impl OpenCodeAgent {
         if status == 204 {
             return Ok(json!({"ok": true, "data": null}));
         }
-        let data: Value = res.json().await.unwrap_or(Value::Null);
+        let text = res.text().await.unwrap_or_default();
+        let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status.is_success() {
             Ok(json!({"ok": true, "data": data}))
         } else {
-            Ok(json!({"ok": false, "error": format!("HTTP {status} {path}")}))
+            // 附上响应体里的原因（如 Session not found / Permission request not found），
+            // 手机端可据此区分「会话不存在」与「该权限已被处理」
+            let reason = data
+                .get("message")
+                .and_then(|m| m.as_str())
+                .or_else(|| data.pointer("/data/message").and_then(|m| m.as_str()));
+            let err = match reason {
+                Some(m) => format!("HTTP {status} {path} ({m})"),
+                None => format!("HTTP {status} {path}"),
+            };
+            Ok(json!({"ok": false, "error": err}))
         }
     }
 }

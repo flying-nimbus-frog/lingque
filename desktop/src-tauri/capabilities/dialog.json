@@ -18,6 +18,9 @@
     "allow-config-get",
     "allow-config-set",
     "allow-device-register",
-    "allow-device-unbind"
+    "allow-device-unbind",
+    "allow-subscription-status",
+    "allow-subscription-order",
+    "allow-subscription-poll"
   ]
 }

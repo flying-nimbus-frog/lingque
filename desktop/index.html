@@ -82,6 +82,32 @@
           </div>
           <p id="device-msg" class="msg"></p>
         </div>
+
+        <!-- 订阅卡 -->
+        <div class="card hidden" id="sub-card">
+          <div class="card-title">订阅</div>
+          <div id="sub-status" class="status-line">
+            <span class="dot"></span>
+            <span id="sub-status-text">未登录</span>
+          </div>
+
+          <div id="sub-info" class="sub-info">
+            <div class="sub-price">
+              <span id="sub-price-main" class="sub-price-main">首月特惠 ¥4.9</span>
+              <span class="dim">之后每月 ¥19.9</span>
+            </div>
+            <div class="sub-points">
+              <span>· 手机远控本机</span>
+              <span>· 多设备连接</span>
+              <span>· 到期续费即恢复</span>
+            </div>
+            <div class="btn-row">
+              <button id="btn-subscribe" class="btn primary" disabled>微信支付</button>
+            </div>
+            <p class="dim">支付完成后立即开通，无需重新配对</p>
+          </div>
+          <p id="sub-msg" class="msg"></p>
+        </div>
       </section>
     </main>
   </body>

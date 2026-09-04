@@ -24,11 +24,13 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from hub import hub
 from pydantic import BaseModel
 from ratelimit import RateLimiter
+from subscription import router as sub_router
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("relay")
 
 app = FastAPI(title="Lingque Relay", version="2.1.0")
+app.include_router(sub_router)
 
 # 开发/Web 调试用 CORS（RELAY_CORS=1 开启；手机原生 App 不受 CORS 限制）
 if os.environ.get("RELAY_CORS") == "1":
@@ -48,6 +50,8 @@ PLAN_SECRET = os.environ.get("RELAY_PLAN_SECRET", "")
 PAIRING_TTL_SEC = 600   # 配对码有效期
 PAIRING_MAX_TRIES = 3   # 配对码最多尝试次数
 
+SUBSCRIPTION_CHECK_INTERVAL = 30  # 秒：订阅到期下线扫描周期
+
 # 限流（按 IP）
 rl_register = RateLimiter(limit=5, window_sec=3600)      # 注册：5次/小时
 rl_login = RateLimiter(limit=10, window_sec=60)          # 登录：10次/分钟
@@ -55,6 +59,34 @@ rl_pair = RateLimiter(limit=5, window_sec=60)            # 配对：5次/分钟
 rl_global = RateLimiter(limit=600, window_sec=60)        # 全局兜底：600次/分钟
 
 db.init_db()
+
+
+# ---------- 订阅到期下线 ----------
+
+async def _subs_expiry_guard() -> None:
+    """周期扫描：订阅到期的在线设备直接断开连接（客户端自动重连，续费后恢复上线）。"""
+    while True:
+        try:
+            await asyncio.sleep(SUBSCRIPTION_CHECK_INTERVAL)
+            now = int(time.time() * 1000)
+            for entry in hub.online_device_entries():
+                user = db.get_user(entry["user_id"])
+                if not user or user["plan_expires"] <= now:
+                    log.warning(
+                        "subscription expired, kicking device: user=%s",
+                        entry["user_id"],
+                    )
+                    try:
+                        await entry["ws"].close(code=4403, reason="subscription expired")
+                    except Exception:
+                        pass
+        except Exception:
+            log.exception("subs expiry guard error")
+
+
+@app.on_event("startup")
+async def _startup() -> None:
+    asyncio.create_task(_subs_expiry_guard())
 
 
 # ---------- Pydantic 模型 ----------
@@ -138,10 +170,10 @@ def register(body: RegisterIn, request: Request):
         raise HTTPException(409, "Email already registered")
     # 免邮箱验证：注册即视为已验证
     db.mark_email_verified(user["id"])
-    ver = 1
+    user = db.get_user(user["id"])
     return {
-        "token": create_token(user["id"], ver),
-        "user": db.get_user(user["id"]),
+        "token": create_token(user["id"], user["session_version"]),
+        "user": user,
     }
 
 
@@ -181,6 +213,17 @@ def _require_user(authorization: str | None) -> dict:
     if payload.get("ver", 0) != user["session_version"]:
         raise HTTPException(401, "Session revoked, please log in again")
     return user
+
+
+def _is_subscribed(user: dict) -> bool:
+    """订阅有效 = 到期时间晚于当前时间（首月 4.9 / 续费 19.9 均为同一授权）。"""
+    return user["plan_expires"] > int(time.time() * 1000)
+
+
+def _require_sub(user: dict) -> None:
+    """手机远控必须已订阅；未订阅时禁止出配对码/配对激活。"""
+    if not _is_subscribed(user):
+        raise HTTPException(403, "Subscription required. Please subscribe on the desktop app.")
 
 
 @app.post("/api/push/register")
@@ -370,6 +413,7 @@ def api_devices_register(body: DeviceIn, authorization: str | None = Header(None
     配对状态，不再占用新额度。
     """
     user = _require_user(authorization)
+    _require_sub(user)  # 手机远控需订阅：未订阅禁止出配对码
     # 免费套餐设备数限制
     plan = user["plan"]
     limit = FREE_DEVICE_LIMIT if plan != "pro" else 999
@@ -417,6 +461,7 @@ async def api_devices_pair_by_code(
     """手机端确认配对（按配对码匹配，无需指定设备ID）。"""
     _check_ratelimit(request, rl_pair, "Pairing")
     user = _require_user(authorization)
+    _require_sub(user)  # 兜底：出码后订阅过期时阻止激活（手机端不展示订阅信息）
     code = body.code.strip()
     devs = db.list_pending_devices(user["id"])
     now = int(time.time() * 1000)
@@ -448,6 +493,7 @@ async def api_devices_pair(
     """手机端确认配对：输入桌面端显示的 6 位配对码。"""
     _check_ratelimit(request, rl_pair, "Pairing")
     user = _require_user(authorization)
+    _require_sub(user)  # 兜底：出码后订阅过期时阻止激活（手机端不展示订阅信息）
     dev = db.get_pending_device(device_id, user["id"])
     if not dev:
         raise HTTPException(404, "Pending device not found")
@@ -558,6 +604,11 @@ async def ws_device(ws: WebSocket):
     device = db.get_device_by_token(token)
     if not device:
         await ws.close(code=4401)
+        return
+    # 订阅到期：拒绝连接（桌面端重连循环会保持重试，续费后自动恢复上线）
+    user = db.get_user(device["user_id"])
+    if not user or not _is_subscribed(user):
+        await ws.close(code=4403, reason="subscription expired")
         return
     await ws.accept()
     db.touch_device(device["id"])

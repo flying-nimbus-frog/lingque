@@ -47,6 +47,19 @@ def init_db() -> None:
                 created_at INTEGER NOT NULL,
                 last_seen INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS pay_orders (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                fee REAL NOT NULL,
+                is_first INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'pending',
+                channel TEXT NOT NULL DEFAULT 'wechat',
+                transaction_id TEXT,
+                open_order_id TEXT,
+                notify_times INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                paid_at INTEGER
+            );
             """
         )
         # 旧库迁移：补充 email_verified / session_version（老用户视为已验证）
@@ -59,6 +72,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'")
         if "plan_expires" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN plan_expires INTEGER NOT NULL DEFAULT 0")
+        if "paid_once" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN paid_once INTEGER NOT NULL DEFAULT 0")
         cols = {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
         if "status" not in cols:
             conn.execute("ALTER TABLE devices ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
@@ -301,4 +316,31 @@ def delete_user(user_id: str) -> None:
         conn.execute("DELETE FROM devices WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM push_tokens WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+        conn.commit()
+
+
+# ---------- 支付订单 ----------
+
+def insert_pay_order(order_id: str, user_id: str, fee: float, is_first: bool, channel: str = "wechat") -> None:
+    now = int(time.time() * 1000)
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO pay_orders (id, user_id, fee, is_first, status, channel, created_at) VALUES (?,?,?,?,'pending',?,?)",
+            (order_id, user_id, fee, 1 if is_first else 0, channel, now),
+        )
+        conn.commit()
+
+
+def get_pay_order(order_id: str, user_id: str | None = None) -> dict | None:
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM pay_orders WHERE id=?" + (" AND user_id=?" if user_id else ""),
+            (order_id, user_id) if user_id else (order_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def mark_pay_order_status(order_id: str, status: str) -> None:
+    with _conn() as conn:
+        conn.execute("UPDATE pay_orders SET status=? WHERE id=?", (status, order_id))
         conn.commit()

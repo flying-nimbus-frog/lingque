@@ -27,6 +27,85 @@ pub struct PairStatus {
     pub device_token: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubOrderResp {
+    pub order_id: String,
+    pub fee: f64,
+    pub url_qrcode: String,
+}
+
+/// 查询订阅状态（未订阅 / 订阅有效至何时 / 下次费用）。
+/// 返回 relay /api/subscription 的原始 JSON，错误时 Err(字符串)。
+pub async fn subscription(base: &str, token: &str) -> Result<serde_json::Value, String> {
+    let url = format!("{}/api/subscription", base);
+    let client = reqwest::Client::new();
+    let res = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let msg = body
+            .get("detail")
+            .and_then(|d| d.as_str())
+            .unwrap_or("查询订阅状态失败");
+        return Err(msg.to_string());
+    }
+    Ok(body)
+}
+
+/// 创建微信支付订阅订单，返回 {orderId, fee, urlQrcode}。
+pub async fn sub_order(base: &str, token: &str) -> Result<SubOrderResp, String> {
+    let url = format!("{}/api/pay/order", base);
+    let client = reqwest::Client::new();
+    let res = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(&json!({"channel": "wechat"}))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let msg = body
+            .get("detail")
+            .and_then(|d| d.as_str())
+            .unwrap_or("创建订单失败");
+        return Err(msg.to_string());
+    }
+    serde_json::from_value(body).map_err(|e| e.to_string())
+}
+
+/// 轮询订单支付状态，返回 "pending" / "paid" / "expired" / "closed" 等。
+pub async fn sub_order_status(base: &str, token: &str, order_id: &str) -> Result<String, String> {
+    let url = format!("{}/api/pay/status?orderId={}", base, order_id);
+    let client = reqwest::Client::new();
+    let res = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let msg = body
+            .get("detail")
+            .and_then(|d| d.as_str())
+            .unwrap_or("查询订单失败");
+        return Err(msg.to_string());
+    }
+    body.get("status")
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "订单状态缺失".into())
+}
+
 pub async fn login(base: &str, email: &str, password: &str) -> Result<LoginResp, String> {
     let url = format!("{}/api/login", base);
     let client = reqwest::Client::new();

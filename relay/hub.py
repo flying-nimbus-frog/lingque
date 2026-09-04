@@ -59,6 +59,10 @@ class Hub:
     def is_device_online(self, device_id: str) -> bool:
         return device_id in self._devices
 
+    def online_device_entries(self) -> list[dict]:
+        """当前所有在线设备条目（订阅到期下线扫描用）。"""
+        return list(self._devices.values())
+
     def get_device(self, device_id: str) -> dict | None:
         return self._devices.get(device_id)
 

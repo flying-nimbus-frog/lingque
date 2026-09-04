@@ -160,6 +160,41 @@ async fn account_logout(app: AppHandle, state: State<'_, AppState>) -> Result<()
     Ok(())
 }
 
+// ---------- 订阅 ----------
+
+#[tauri::command]
+async fn subscription_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let s = state.store.get();
+    if s.token.is_empty() {
+        return Err("请先登录".into());
+    }
+    relay::subscription(&s.http_base(), &s.token).await
+}
+
+#[tauri::command]
+async fn subscription_order(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let s = state.store.get();
+    if s.token.is_empty() {
+        return Err("请先登录".into());
+    }
+    let r = relay::sub_order(&s.http_base(), &s.token).await?;
+    lq_log!("[lingque] 订阅订单已创建: {}（¥{}）", r.order_id, r.fee);
+    Ok(json!({
+        "orderId": r.order_id,
+        "fee": r.fee,
+        "urlQrcode": r.url_qrcode,
+    }))
+}
+
+#[tauri::command]
+async fn subscription_poll(order_id: String, state: State<'_, AppState>) -> Result<String, String> {
+    let s = state.store.get();
+    if s.token.is_empty() {
+        return Err("请先登录".into());
+    }
+    relay::sub_order_status(&s.http_base(), &s.token, &order_id).await
+}
+
 // ---------- API Key 管理（读写 opencode 的 auth.json，避免用户手改文件） ----------
 
 fn opencode_auth_path() -> std::path::PathBuf {
@@ -449,6 +484,9 @@ pub fn run() {
             device_register,
             device_unbind,
             account_logout,
+            subscription_status,
+            subscription_order,
+            subscription_poll,
             config_get,
             config_set,
             agent_detect,

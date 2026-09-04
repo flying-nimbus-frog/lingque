@@ -147,6 +147,12 @@
       var box = document.getElementById("lq-dev");
       var html = "";
       if (!d.loggedIn) { html = '<div class="stat">请先登录账号后配对设备。</div>'; }
+      else if (!subState || !subState.subscribed) {
+        // 未订阅：提示 + 跳转小窗口订阅（所有支付动作都在电脑端完成）
+        html = '<div class="stat" style="color:#f59e0b">手机远控需要订阅' +
+          (subState && subState.isFirst ? '（首月特惠 ¥4.9）' : '（每月 ¥19.9）') +
+          '</div><button class="btn pri" id="lq-btn-sub" style="margin-top:4px">去订阅</button>';
+      }
       else if (d.pending) {
         html = '<div class="stat">在手机 App 输入配对码：</div><div class="code">' + esc(d.pairingCode || "------") + '</div><div class="hint">' + esc(d.expiresIn ? d.expiresIn + " 秒内有效" : "") + '</div><div class="grid2"><button class="btn gho" id="lq-btn-pair2">重出码</button><button class="btn dng" id="lq-btn-unbind">解绑</button></div>';
       }
@@ -158,6 +164,7 @@
       var p1 = document.getElementById("lq-btn-pair"); if (p1) p1.onclick = pairNow;
       var p2 = document.getElementById("lq-btn-pair2"); if (p2) p2.onclick = pairNow;
       var u = document.getElementById("lq-btn-unbind"); if (u) u.onclick = unbindNow;
+      var sb = document.getElementById("lq-btn-sub"); if (sb) sb.onclick = gotoSub;
     }
 
     function render(p) {
@@ -169,7 +176,15 @@
       renderDev(p);
       setPos(); // 面板内容高度变化后重定位，避免溢出
     }
-    function refresh() { if (invoke) invoke("engine_status").then(render).catch(function (e) { setErr("状态获取失败:" + (e && e.message ? e.message : e)); }); }
+    function refresh() {
+      if (!invoke) return;
+      Promise.all([
+        invoke("engine_status"),
+        invoke("subscription_status").catch(function () { return null; })
+      ])
+        .then(function (rs) { subState = rs[1] || null; render(rs[0]); })
+        .catch(function (e) { subState = null; setErr("状态获取失败:" + (e && e.message ? e.message : e)); });
+    }
 
     function togglePanel() {
       if (panel.classList.contains("show")) { panel.classList.remove("show"); return; }
@@ -258,13 +273,24 @@
 
     function pairNow() {
       setErr(""); if (!invoke) return;
+      // 出码前校验订阅：未订阅直接引导付费（订阅信息只在电脑端展示）
+      invoke("subscription_status")
+        .then(function (sub) {
+          if (!sub || !sub.subscribed) { setErr("手机远控需要订阅（首月 ¥4.9），请在灵雀小窗口完成订阅"); gotoSub(); return; }
+          doPair();
+        })
+        .catch(function () { setErr("无法确认订阅状态，请先在小窗口登录后重试"); gotoSub(); });
+    }
+    function doPair() {
       invoke("device_register").then(function (r) { statePending = { code: r && r.pairingCode, exp: r && r.expiresIn }; refresh(); }).catch(function (e) { setErr("出码失败:" + (e && e.message ? e.message : e)); });
     }
+    function gotoSub() { if (invoke) invoke("focus_device").catch(function () {}); }
     function unbindNow() {
       setErr(""); if (!invoke) return;
       invoke("device_unbind").then(function () { refresh(); }).catch(function (e) { setErr("解绑失败:" + (e && e.message ? e.message : e)); });
     }
     var statePending = null;
+    var subState = null;
 
     var origRender = render;
     render = function (p) { p = p || {}; if (statePending && p.pending) { p.pairingCode = statePending.code; p.expiresIn = statePending.exp; } origRender(p); };

@@ -1,48 +1,63 @@
 {
-  "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Lingque",
-  "version": "0.1.0",
-  "identifier": "net.zhileai.lingque",
-  "build": {
-    "beforeDevCommand": "node scripts/fetch-opencode.mjs && npm run dev",
-    "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build && node scripts/fetch-opencode.mjs",
-    "frontendDist": "../dist"
-  },
-  "app": {
-    "withGlobalTauri": true,
-    "windows": [
-      {
-        "title": "Lingque",
-        "width": 420,
-        "height": 560,
-        "resizable": true,
-        "decorations": true,
-        "transparent": false,
-        "shadow": true,
-        "center": true
-      }
-    ],
-    "security": {
-      "csp": null
-    }
-  },
-  "bundle": {
-    "active": true,
-    "targets": "all",
-    "resources": [
-      "resources/opencode/opencode.exe",
-      "resources/opencode/LICENSE"
-    ],
-    "macOS": {
-      "signingIdentity": "Apple Development: 2857824134@qq.com (GR825C3992)"
-    },
-    "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
-    ]
+ "$schema": "https://schema.tauri.app/config/2",
+ "productName": "Lingque",
+ "version": "0.1.0",
+ "identifier": "net.zhileai.lingque",
+ "build": {
+  "beforeDevCommand": "node scripts/fetch-opencode.mjs && npm run dev",
+  "devUrl": "http://localhost:1420",
+  "beforeBuildCommand": "npm run build && node scripts/fetch-opencode.mjs",
+  "frontendDist": "../dist"
+ },
+ "app": {
+  "withGlobalTauri": true,
+  "windows": [
+   {
+    "title": "Lingque",
+    "width": 420,
+    "height": 560,
+    "resizable": true,
+    "decorations": true,
+    "transparent": false,
+    "shadow": true,
+    "center": true
+   }
+  ],
+  "security": {
+   "csp": null
   }
+ },
+ "bundle": {
+  "active": true,
+  "targets": "all",
+  "resources": [
+   "resources/opencode/opencode.exe",
+   "resources/opencode/LICENSE"
+  ],
+  "macOS": {
+   "signingIdentity": "Apple Development: 2857824134@qq.com (GR825C3992)"
+  },
+  "icon": [
+   "icons/32x32.png",
+   "icons/128x128.png",
+   "icons/128x128@2x.png",
+   "icons/icon.icns",
+   "icons/icon.ico"
+  ],
+  "windows": {
+   "nsis": {
+    "installMode": "perMachine",
+    "startMenuFolder": false,
+    "createDesktopShortcut": false,
+    "createStartMenuShortcut": true,
+    "languages": [
+     "SimpChinese",
+     "English"
+    ],
+    "displayLanguageSelector": false,
+    "compression": "lzma",
+    "minimumWebview2Version": "122.0.1830.0"
+   }
+  }
+ }
 }

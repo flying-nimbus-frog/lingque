@@ -104,6 +104,19 @@
 | 本地日志 | `/tmp/lq_relay_local.log`、`/tmp/lq_relay_local2.log` |
 | 健康检查 | `curl http://127.0.0.1:8011/health` |
 
+### 手机端 Windows 引擎嵌入（2026-09：仅新增文件，未动内核）
+
+| 项目 | 值 |
+|------|-----|
+| 引擎 | 官方 `opencode-windows-x64` **单文件二进制**（~175MB，自带运行时，用户无需另装 opencode） |
+| 嵌入方式 | `desktop/scripts/fetch-opencode.mjs` 已支持 `win32`（`platformMap` 含 win32→windows，`sourceBinary` 输出 `.exe`），在 Windows 上 `node scripts/fetch-opencode.mjs` 自动拉单文件进 `src-tauri/resources/opencode/opencode.exe` |
+| 安装包体积 | 约 200MB（贴片单文件引擎，**不要**打包整个 node/运行时/源码，否则会到 2G+） |
+| 构建 | `.github/workflows/build-win.yml`（`windows-latest`，tag `v*` 或手动触发）→ NSIS 安装包 |
+| 产物 | `desktop/src-tauri/target/release/bundle/nsis/*.exe` |
+| 签名 | 无证书时 NSIS 用 ad-hoc；正式发布需 Windows 代码签名（后续补） |
+
+**要点**：Windows 只嵌官方单文件引擎，不 fork opencode 内核、不做 rebrand；`signMacOs` 已用 `os.platform() !== 'darwin'` 保护，Windows 不会误跑 codesign。Tauri `bundle.windows.nsis` 已配置（perMachine、Simplified Chinese+English、lzma）。
+
 ### 手机端（Flutter iOS）
 
 | 项目 | 值 |

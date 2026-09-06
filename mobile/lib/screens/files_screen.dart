@@ -69,6 +69,54 @@ class _FilesScreenState extends State<FilesScreen> {
     super.dispose();
   }
 
+  /// 在当前目录下新建目录
+  Future<void> _createDir() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新建目录'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            hintText: '目录名称',
+            hintStyle: const TextStyle(fontSize: 14),
+            isDense: true,
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8)),
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('创建'),
+          ),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    final base = _path.isEmpty ? '' : _path;
+    final sep = base.endsWith('/') ? '' : '/';
+    final dir = '$base$sep$name';
+    final r = await widget.app
+        .cmd(widget.device.id, 'POST', '/agent/mkdir', {'dir': dir});
+    if (!mounted) return;
+    if (!r.ok) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('创建失败: ${r.error}')));
+      return;
+    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('目录已创建: $name')));
+    _load();
+  }
+
   Future<void> _load() async {
     setState(() {
       _loading = true;
@@ -230,6 +278,11 @@ class _FilesScreenState extends State<FilesScreen> {
               icon: const Icon(Icons.search, size: 20),
               onPressed: _enterSearch,
             ),
+          IconButton(
+            tooltip: '新建目录',
+            icon: const Icon(Icons.create_new_folder_outlined, size: 20),
+            onPressed: _createDir,
+          ),
           IconButton(
             tooltip: '根目录',
             icon: const Icon(Icons.home_outlined, size: 20),

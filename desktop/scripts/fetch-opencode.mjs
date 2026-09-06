@@ -105,7 +105,7 @@ function tryInstall(name, version) {
         "--loglevel=error",
         "--pack-destination",
         tmp,
-        "--registry=https://registry.npmjs.org",
+        "--registry=https://registry.npmmirror.com",
         `${name}@${version}`,
       ])
     }

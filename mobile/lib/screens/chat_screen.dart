@@ -474,7 +474,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 ? const Center(child: CircularProgressIndicator())
                 : Builder(builder: (ctx) {
                     // 回合级折叠：思考/工具聚合为胶囊行，放在最终回答上方
-                    final summaries = buildTurnSummaries(
+                    final (summaries, liveCur) = buildTurnSummariesLive(
                       _messages.length,
                       (i) => _messages[i].role,
                       (i) => _messages[i].parts,
@@ -484,37 +484,86 @@ class _ChatScreenState extends State<ChatScreen> {
                           p.type == 'tool'),
                     );
                     // 渲染项：摘要行或消息
+                    var liveBody = false;
+                    for (var i = _messages.length - 1; i >= 0; i--) {
+                      final bm = _messages[i];
+                      if (bm.role == 'assistant') {
+                        liveBody = bm.parts.any((p) =>
+                            p.type == 'text' && (p.text ?? '').isNotEmpty);
+                        break;
+                      }
+                    }
+                    // live 滚动框本次是否实际渲染（运行中 + 无正文 + 有过程）
+                    final liveShown = _state == '运行中' &&
+                        !liveBody &&
+                        liveCur != null &&
+                        liveCur.hasAny;
                     final render = <Object>[];
-                    for (var i = 0; i < _messages.length; i++) {
-                      final m = _messages[i];
-                      final s = summaries[i];
-                      if (s != null && s.hasAny) {
-                        // 回合最后一条有正文消息的时间（显示在胶囊行最右侧）
-                        var lastTime = 0;
-                        for (var j = i;
-                            j < _messages.length &&
-                                _messages[j].role != 'user';
-                            j++) {
-                          if (_messages[j].parts.any((p) =>
-                              p.type == 'text' &&
-                              (p.text ?? '').isNotEmpty)) {
-                            lastTime = _messages[j].time;
-                          }
-                        }
-                        render.add(TurnSummaryRow(
-                          summary: s,
-                          trailingText:
-                              lastTime > 0 ? fmtTime(lastTime) : null,
-                          onTap: () => showTurnSummarySheet(context, s),
+                    // 新版 opencode 把一次回复拆成多条 assistant 消息
+                      // （每条一个 step）。同回合内连续 assistant 消息合并为一个气泡
+                      // （turn 按回合编号：每组 assistant 归属其前面最近的 user 消息）
+                      final mergeItems = <TurnMergeItem>[];
+                      var turnKey = 'a0';
+                      for (final m in _messages) {
+                        if (m.role == 'user') turnKey = 'u:${m.id}';
+                        mergeItems.add((
+                          id: m.id,
+                          role: m.role,
+                          turn: turnKey,
+                          parts: m.parts,
+                          time: m.time,
                         ));
                       }
-                      // 只有正文的消息才渲染气泡；纯工具/思考消息不占行，
-                      // 否则工具执行错误时会产生空行堆积（屏幕一片白）
-                      if (!m.parts.any(
-                          (p) => p.type == 'text' && (p.text ?? '').isNotEmpty)) {
-                        continue;
+                      final merged = mergeTurnAssistantTexts(mergeItems);
+                      for (var i = 0; i < _messages.length; i++) {
+                        final s = summaries[i];
+                        if (s != null &&
+                            s.hasAny &&
+                            !(liveShown && identical(s, liveCur))) {
+                          // 回合最后一条有正文消息的时间（显示在胶囊行最右侧）
+                          var lastTime = 0;
+                          for (var j = i;
+                              j < _messages.length &&
+                                  _messages[j].role != 'user';
+                              j++) {
+                            if (_messages[j].parts.any((p) =>
+                                p.type == 'text' &&
+                                (p.text ?? '').isNotEmpty)) {
+                              lastTime = _messages[j].time;
+                            }
+                          }
+                          render.add(TurnSummaryRow(
+                            summary: s,
+                            trailingText:
+                                lastTime > 0 ? fmtTime(lastTime) : null,
+                            onTap: () => showTurnSummarySheet(context, s),
+                          ));
+                        }
+                        // 被并入上一气泡的后续 step：跳过
+                        if (i > 0 && identical(merged[i], merged[i - 1])) {
+                          continue;
+                        }
+                        final bm = merged[i]!;
+                        // 只有正文的新气泡才渲染；纯工具/思考消息不占行，
+                        // 否则工具执行错误时会产生空行堆积（屏幕一片白）
+                        if (!bm.parts.any((p) =>
+                            p.type == 'text' && (p.text ?? '').isNotEmpty)) {
+                          continue;
+                        }
+                        render.add(Message(
+                            id: bm.id,
+                            role: bm.role,
+                            parts: bm.parts,
+                            time: bm.time));
                       }
-                      render.add(m);
+                    // 运行中：进行中回合的实时滚动日志框固定在最底部
+                    // （仅当过程已开始、正文还没流出时展示；正文一来就收起为胶囊）
+                    if (liveShown) {
+                      render.add(TurnSummaryRow(
+                        summary: liveCur,
+                        live: true,
+                        onTap: () => showTurnSummarySheet(context, liveCur),
+                      ));
                     }
                     final showTyping = _state == '运行中' && render.isEmpty;
                     final lastAssistantId = _messages.isNotEmpty

@@ -7,8 +7,72 @@ import 'store/session_store.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  _installErrorHandlers();
   final saved = await SessionStore.load();
   runApp(OpenCodeRemoteApp(saved: saved));
+}
+
+/// 全局异常兜底：
+/// - build 抛异常时 ErrorWidget 默认是灰色块（release 下无任何提示，用户直接看到"灰屏"），
+///   换成红色错误面板 + 原因，可见、可反馈；
+/// - FlutterError.onError 保持默认输出到控制台/系统日志，便于真机排查（flutter run、syslog）。
+void _installErrorHandlers() {
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+  };
+  ErrorWidget.builder = (details) => AppErrorView(details: details);
+}
+
+/// 展示异常详情与提示的错误面板（替代默认灰色 ErrorWidget）
+class AppErrorView extends StatelessWidget {
+  final FlutterErrorDetails details;
+  const AppErrorView({super.key, required this.details});
+
+  @override
+  Widget build(BuildContext context) {
+    final err = details.exception;
+    final brief = err is Error ? err.toString().split('\n').first : err.toString();
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      color: const Color(0xFFFDECEC),
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.error_outline, size: 32, color: Color(0xFFCF222E)),
+          const SizedBox(height: 8),
+          const Text('界面出错，请反馈此信息',
+              style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFFCF222E))),
+          const SizedBox(height: 8),
+          Text(
+            brief,
+            maxLines: 8,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+                fontSize: 12, height: 1.5, color: Color(0xFF57606A)),
+          ),
+          const SizedBox(height: 6),
+          if (details.stack != null)
+            Text(
+              details.stack!.toString(),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  fontSize: 10, height: 1.4, color: Color(0xFF8C959F)),
+            ),
+          const SizedBox(height: 10),
+          const Text('点击右上角刷新或退出重试；若反复出现请截图反馈',
+              style: TextStyle(fontSize: 11, color: Color(0xFF8C959F))),
+        ],
+      ),
+    );
+  }
 }
 
 final navigatorKey = GlobalKey<NavigatorState>();

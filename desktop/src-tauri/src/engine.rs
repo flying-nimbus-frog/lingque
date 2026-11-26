@@ -1,4 +1,4 @@
-use crate::agent::OpenCodeAgent;
+use crate::agent::OpenCodeClient;
 use crate::relay;
 use crate::store::Store;
 use futures_util::{SinkExt, StreamExt};
@@ -68,7 +68,7 @@ fn auto_title(text: &str) -> String {
 
 /// 首次消息到达时，把默认标题（手机新会话等）替换为消息摘要
 async fn maybe_auto_title(
-    opencode: &Arc<Mutex<OpenCodeAgent>>,
+    opencode: &Arc<Mutex<OpenCodeClient>>,
     sid: &str,
     text: &str,
     forced_model: String,
@@ -125,17 +125,17 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCodeAgent>>) {
+pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCodeClient>>) {
     // opencode SSE 事件 → 中继
     let (agent_tx, mut agent_rx) = mpsc::unbounded_channel::<Value>();
     let opencode_sse = Arc::clone(&opencode);
     let _sse_fwd = tokio::spawn(async move {
         loop {
-            let (port, password) = {
+            let (url, password, dir) = {
                 let a = opencode_sse.lock().await;
-                (a.port, a.password().to_string())
+                (a.base_url(), a.password().to_string(), a.dir().to_string())
             };
-            OpenCodeAgent::stream_events(port, password, agent_tx.clone()).await;
+            OpenCodeClient::stream_events(url, password, dir, agent_tx.clone()).await;
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
     });
@@ -284,13 +284,10 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
                                 perms.retain(|p| {
                                     p.pointer("/properties/id").cloned().unwrap_or(Value::Null) != pid
                                 });
-                            } else if et == "session.idle" || et == "session.error" {
-                                let sid = ev.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null);
-                                let mut perms = PENDING_PERMS.lock().unwrap();
-                                perms.retain(|p| {
-                                    p.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null) != sid
-                                });
                             }
+                            // 注：session.idle / session.error 不再清除权限缓存——
+                            // 手机端错过提醒后可通过 /agent/permissions 补授权（未答复前一直保留，
+                            // 上限 10 条；答复后 above 按 permission.replied 清除）。
                             // 按协议包装后转发（中继只认 {"type":"event","event":<原始事件>}）
                             let wrapped = json!({"type": "event", "event": ev});
                             let _ = sink.send(WsMessage::Text(serde_json::to_string(&wrapped).unwrap())).await;
@@ -334,7 +331,7 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
 async fn handle_relay_msg(
     sink: &mut WsSink,
     msg: &Value,
-    opencode: &Arc<Mutex<OpenCodeAgent>>,
+    opencode: &Arc<Mutex<OpenCodeClient>>,
     store: &Arc<Store>,
 ) {
     let t = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -437,10 +434,10 @@ fn prune_pending_perm(sid: &str, pid: &str) {
 pub async fn emit_status(
     app: &AppHandle,
     store: &Store,
-    opencode: &Mutex<OpenCodeAgent>,
+    opencode: &Mutex<OpenCodeClient>,
 ) {
     let s = store.get();
-    let mut oc = opencode.lock().await;
+    let oc = opencode.lock().await;
     let oc_running = oc.running();
     drop(oc);
     let _ = app.emit(
@@ -452,6 +449,7 @@ pub async fn emit_status(
             "online": ONLINE.load(std::sync::atomic::Ordering::Relaxed),
             "agentRunning": oc_running,
             "agentModel": "opencode",
+            "agentUrl": s.opencode_url,
         }),
     );
 }
@@ -461,7 +459,7 @@ pub async fn emit_status(
 ///
 /// 注意：`path` 必须是包含 query 的完整路径（/dir、/file、/search 依赖 query 参数）。
 pub async fn local_request(
-    opencode: &Arc<Mutex<OpenCodeAgent>>,
+    opencode: &Arc<Mutex<OpenCodeClient>>,
     store: &Arc<Store>,
     method: &str,
     path: &str,
@@ -505,18 +503,20 @@ pub async fn local_request(
     .await
 }
 
-/// 指令转发到嵌入的 opencode 引擎
+/// 指令转发到外部 opencode 服务（用户自行运行的实例）
 async fn opencode_request(
-    opencode: &Mutex<OpenCodeAgent>,
+    opencode: &Mutex<OpenCodeClient>,
     method: &str,
     path: &str,
     body: Option<Value>,
     forced_model: String,
     forced_variant: String,
 ) -> Result<Value, String> {
-    let mut oc = opencode.lock().await;
+    let oc = opencode.lock().await;
     if !oc.running() {
-        return Err("opencode 未启动".into());
+        return Err(
+            "opencode 未连接：请先在电脑上运行 opencode serve，并在灵雀里填写服务地址".into(),
+        );
     }
     // 指定模型/思考力度：在 prompt 请求中注入 model 对象，避免使用 opencode 默认模型
     // opencode 的 model 字段需要对象格式 {providerID, modelID, variant?}
@@ -563,9 +563,9 @@ async fn opencode_request(
 /// - GET  /search?path=<...>&q=<关键词>    → 递归搜索目录下的文件/文件夹
 /// - GET  /agent/status                    → {engine, dir, model, running}
 /// - GET  /agent/permissions               → 待审批权限缓存（补授权用）
-/// - POST /agent/dir {dir}                 → 切换工作目录并重启引擎
+/// - POST /agent/dir {dir}                 → 切换工作目录（按请求头透传给外部 opencode，不重启进程）
 async fn custom_command(
-    opencode: &Arc<Mutex<OpenCodeAgent>>,
+    opencode: &Arc<Mutex<OpenCodeClient>>,
     method: &str,
     path: &str,
     body: Option<Value>,
@@ -629,14 +629,16 @@ async fn custom_command(
     // 引擎状态（手机端「运行」页用）
     if m == "GET" && path == "/agent/status" {
         let s = store.get();
-        let mut oc = opencode.lock().await;
+        let oc = opencode.lock().await;
         let running = oc.running();
+        let url = oc.base_url();
         drop(oc);
         return Ok(json!({
             "engine": "opencode",
             "dir": s.agent_dir,
             "model": "opencode",
             "running": running,
+            "url": url,
         }));
     }
     // 待审批权限缓存（手机端错过提醒后补授权用）
@@ -647,10 +649,12 @@ async fn custom_command(
     // 可用模型列表（手机端模型选择器用）
     if m == "GET" && path == "/agent/models" {
         lq_log!("[engine] 📋 收到 /agent/models 请求");
-        let mut oc = opencode.lock().await;
+        let oc = opencode.lock().await;
         if !oc.running() {
-            lq_log!("[engine] ❌ /agent/models: opencode 未启动");
-            return Err("opencode 未启动".into());
+            lq_log!("[engine] ❌ /agent/models: opencode 未连接");
+            return Err(
+                "opencode 未连接：请先在电脑上运行 opencode serve，并在灵雀里填写服务地址".into(),
+            );
         }
         let r = oc.request("GET", "/provider", None).await?;
         // request() 返回 {"ok": true, "data": {...}}，需取 data 才是 /provider 响应本体
@@ -659,6 +663,22 @@ async fn custom_command(
         let count = models.as_array().map(|a| a.len()).unwrap_or(0);
         lq_log!("[engine] ✅ /agent/models: 返回 {count} 个模型");
         return Ok(models);
+    }
+    // 新建目录（手机端文件浏览页创建）
+    if m == "POST" && path == "/agent/mkdir" {
+        let dir = body
+            .as_ref()
+            .and_then(|b| b.get("dir"))
+            .and_then(|d| d.as_str())
+            .ok_or("缺少 dir 参数")?
+            .to_string();
+        if dir.is_empty() {
+            return Err("目录路径不能为空".into());
+        }
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("创建目录失败: {e}"))?;
+        lq_log!("[agent] 📁 新建目录: {dir}");
+        return Ok(json!({"ok": true, "dir": dir}));
     }
     // 切换工作目录（手机端目录浏览器选择后调用）
     if m == "POST" && path == "/agent/dir" {
@@ -675,15 +695,13 @@ async fn custom_command(
             return Err(format!("目录不存在: {dir}"));
         }
         store.update(|cfg| cfg.agent_dir = dir.clone());
-        let mut oc = opencode.lock().await;
-        oc.stop().await;
-        let r = oc.start(&dir).await;
-        drop(oc);
-        if let Err(e) = r {
-            return Err(format!("目录已保存，但引擎重启失败: {e}"));
+        {
+            // opencode 支持按请求指定目录（x-opencode-directory），无需重启外部进程
+            let mut oc = opencode.lock().await;
+            oc.set_dir(dir.clone());
         }
         lq_log!("[engine] 📂 工作目录已切换: {dir}");
-        return Ok(json!({"dir": dir}));
+        return Ok(json!({"dir": dir, "applied": "x-opencode-directory"}));
     }
     Err(format!("未知指令: {m} {path}"))
 }

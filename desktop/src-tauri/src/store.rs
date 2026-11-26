@@ -22,6 +22,12 @@ pub struct Settings {
     /// 思考力度变体（off / low / high / max），空 = 跟随模型默认
     #[serde(default = "default_variant")]
     pub opencode_variant: String,
+    /// 外部 opencode 服务地址（用户自行运行 `opencode serve`；灵雀不启动它）
+    #[serde(default = "default_opencode_url")]
+    pub opencode_url: String,
+    /// 外部 opencode 的访问密码（可选，对应 OPENCODE_SERVER_PASSWORD）
+    #[serde(default)]
+    pub opencode_password: String,
 }
 
 fn default_model() -> String {
@@ -30,6 +36,11 @@ fn default_model() -> String {
 
 fn default_variant() -> String {
     "high".to_string()
+}
+
+fn default_opencode_url() -> String {
+    // opencode serve 的常用固定端口；默认值仅作占位，用户可在界面上改
+    "http://127.0.0.1:4096".to_string()
 }
 
 impl Default for Settings {
@@ -46,6 +57,8 @@ impl Default for Settings {
             agent_dir: String::new(),
             opencode_model: default_model(),
             opencode_variant: default_variant(),
+            opencode_url: default_opencode_url(),
+            opencode_password: String::new(),
         }
     }
 }

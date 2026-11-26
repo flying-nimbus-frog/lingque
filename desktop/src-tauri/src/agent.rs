@@ -100,14 +100,39 @@ pub fn candidate_urls() -> Vec<String> {
     urls
 }
 
-/// 自动发现本机正在运行的 opencode HTTP 服务（灵雀只连接，不启动）
+/// 自动发现本机正在运行的 opencode HTTP 服务（灵雀只连接，不启动）。
+/// 只接受兼容手机端 `/session` 协议的实例，跳过 OpenCode 桌面版内置的 v2 服务。
 pub async fn discover(password: &str) -> Option<String> {
     for url in candidate_urls() {
-        if health(&url, password).await {
+        if health(&url, password).await && legacy_compatible(&url, password).await {
             return Some(url);
         }
     }
     None
+}
+
+/// 手机端协议（旧版 `/session` REST）兼容性探测：
+/// 用一个不存在的会话 id 请求 abort 路由，不产生任何数据。
+/// OpenCode 桌面版的新服务只暴露 `/api/*`，对旧路由返回 405 Method Not Allowed。
+pub async fn legacy_compatible(url: &str, password: &str) -> bool {
+    let base = normalize_url(url);
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let mut req = client
+        .post(format!("{base}/session/__lingque_probe__/abort"))
+        .json(&json!({}));
+    if !password.is_empty() {
+        req = req.header("Authorization", auth_header(password));
+    }
+    match req.send().await {
+        Ok(r) => r.status().as_u16() != 405,
+        Err(_) => false,
+    }
 }
 
 pub struct OpenCodeClient {

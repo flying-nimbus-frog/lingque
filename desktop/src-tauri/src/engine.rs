@@ -131,11 +131,16 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
     let opencode_sse = Arc::clone(&opencode);
     let _sse_fwd = tokio::spawn(async move {
         loop {
-            let (url, password, dir) = {
+            let (url, password, dir, mode) = {
                 let a = opencode_sse.lock().await;
-                (a.base_url(), a.password().to_string(), a.dir().to_string())
+                (
+                    a.base_url(),
+                    a.password().to_string(),
+                    a.dir().to_string(),
+                    a.mode(),
+                )
             };
-            OpenCodeClient::stream_events(url, password, dir, agent_tx.clone()).await;
+            OpenCodeClient::stream_events(url, password, dir, mode, agent_tx.clone()).await;
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
     });
@@ -439,6 +444,10 @@ pub async fn emit_status(
     let s = store.get();
     let oc = opencode.lock().await;
     let oc_running = oc.running();
+    let mode = match oc.mode() {
+        crate::agent::ApiMode::Legacy => "legacy",
+        crate::agent::ApiMode::V2 => "v2",
+    };
     drop(oc);
     let _ = app.emit(
         "engine-status",
@@ -450,6 +459,7 @@ pub async fn emit_status(
             "agentRunning": oc_running,
             "agentModel": "opencode",
             "agentUrl": s.opencode_url,
+            "agentMode": mode,
         }),
     );
 }
@@ -655,6 +665,12 @@ async fn custom_command(
             return Err(
                 "opencode 未连接：请先在电脑上运行 opencode serve，并在灵雀里填写服务地址".into(),
             );
+        }
+        if oc.mode() == crate::agent::ApiMode::V2 {
+            let models = crate::v2::models(&oc).await?;
+            let count = models.as_array().map(|a| a.len()).unwrap_or(0);
+            lq_log!("[engine] ✅ /agent/models: 返回 {count} 个模型（v2）");
+            return Ok(models);
         }
         let r = oc.request("GET", "/provider", None).await?;
         // request() 返回 {"ok": true, "data": {...}}，需取 data 才是 /provider 响应本体

@@ -34,6 +34,8 @@
 ### 桌面端（Tauri）
 
 > **2026-11 起灵雀与 opencode 解绑**：桌面端不打包、不启动、不内嵌 opencode（无内嵌 Web UI、无 `opencode.exe` 资源）；opencode 由用户自行安装运行，灵雀只做连接桥（账号 / 配对 / 中继 / 指令转发）。
+>
+> **协议适配**：兼容两类服务——旧版 `opencode serve`（v1 `/session`）与官方 OpenCode 桌面版 2.x（v2 `/api/*`）。v2 由 `desktop/src-tauri/src/v2.rs` 做请求/响应/事件翻译，手机端无需改动。
 
 | 项目 | 值 |
 |------|-----|
@@ -86,18 +88,18 @@
 }
 ```
 
-### opencode serve（用户自行运行，灵雀不代启）
+### opencode 服务（用户自行运行，灵雀不代启）
 
 | 项目 | 值 |
 |------|-----|
-| 路径 | 用户自行安装（如 `~/.bun/bin/opencode`） |
-| 启动 | `opencode serve --port 4096`（端口可自定，需与灵雀界面里填的地址一致） |
-| 密码 | 可选；设置 `OPENCODE_SERVER_PASSWORD` 后把密码填进灵雀 |
-| 连接配置 | 灵雀主窗口「opencode 连接」卡：服务地址 + 访问密码 → 保存并连接 |
-| 测试 API | `curl http://127.0.0.1:4096/global/health`（设了密码则加 `-u "opencode:<密码>"`） |
-| 模型列表 | `curl http://127.0.0.1:4096/provider` |
+| 旧版 CLI | `opencode serve --port 4096`（v1 `/session` 协议，端口需与灵雀里填的一致） |
+| 官方桌面版 2.x | 打开 `OpenCode.app` 即可；内部 `opencode-cli serve --service` 用**随机端口**，凭据在 `~/.local/state/opencode/service.json`（`url` + `password`，Basic 认证 `opencode:<password>`） |
+| 自动发现 | 灵雀扫描本机 opencode 监听端口 + 探测协议；桌面版凭据自动读取、不落盘，重启换端口会自动重连 |
+| 连接配置 | 灵雀主窗口「opencode 连接」卡：可「自动发现」，也可手填地址/密码 |
+| 测试 API | 旧版 `curl http://127.0.0.1:4096/global/health`；新版 `curl -u "opencode:<密码>" http://127.0.0.1:<端口>/openapi.json` |
+| 模型列表 | 旧版 `/provider`；新版 `/api/model`（灵雀统一转成手机端格式） |
 
-灵雀启动时**不会**再拉起 opencode；后台每 3 秒探测一次健康状态，用户单独启停 opencode 后界面状态会自动更新。
+灵雀启动时**不会**拉起 opencode；后台每 3 秒探测健康状态、约 30 秒复核一次凭据，用户单独启停 opencode 后界面状态会自动更新。
 
 ### Relay 中继
 
@@ -154,8 +156,9 @@ EOF
 ### 调试技巧
 
 - **桌面端白屏/打包报错：** 先看 `docs/DESKTOP-TROUBLESHOOTING.md`（含 `failed to run xattr`、PATH 里假 `xattr`、AppManifest 白名单漏授权等坑；文档里「opencode 引擎架构错配」一节自 2026-11 解绑后已不适用）。
-- **手机发消息报「opencode 未连接」：** 灵雀不再代启 opencode。先在电脑终端运行 `opencode serve --port 4096`，再到灵雀主窗口「opencode 连接」卡填地址（有密码则填密码）→ 保存并连接；界面上方 chip 变绿即在线。
+- **手机发消息报「opencode 未连接」：** 确认 OpenCode 桌面版已打开（或 `opencode serve` 在跑），再到灵雀「opencode 连接」点「自动发现」；chip 变绿即在线。
+- **手机端报 405 / 流式不显示：** 说明连到了不兼容的服务或 v2 适配层出错。看桌面端 stderr 里 `[engine]` 日志；v2 适配逻辑在 `desktop/src-tauri/src/v2.rs`，可用 `cargo test --lib live_v2_roundtrip -- --ignored --nocapture` 做真实链路自检。
 - **查看桌面端日志：** 从终端启动可看 stderr：`/Applications/Lingque.app/Contents/MacOS/desktop 2>&1`
 - **手机发消息报"出错 opencode"：** 检查 `config.json` 中 `opencode_model` 是否为空；不为空时桌面端 `engine.rs:opencode_request()` 会尝试注入模型，若 provider 不存在则 opencode 报 `session.error`
-- **模型列表不显示：** 手机端 `_load()` 调用 `GET /agent/models` → relay → 桌面端 → opencode `/provider`，任一环节断开都会导致 `_models` 为空
+- **模型列表不显示：** 手机端 `_load()` 调用 `GET /agent/models` → relay → 桌面端 → 旧版 `/provider` 或新版 `/api/model`，任一环节断开都会导致 `_models` 为空
 - **手机上出现多个同名 app：** 不同签名身份导致 iOS 视为不同 app，需手动删除多余的

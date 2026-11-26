@@ -5,9 +5,10 @@
 > 最后提交时间：2026-09-04
 >
 > **2026-11 更新（灵雀与 opencode 解绑）**：桌面端不再打包/启动/内嵌 opencode，`resources/opencode/opencode.exe`
-> 与 `fetch-opencode.mjs` 已移除，主窗口也不再是 opencode 官方 Web UI。本文中与「嵌入引擎 / 对话窗口白屏 /
-> 引擎架构错配」相关的内容（§C 等）仅作历史档案，不再是当前架构。opencode 由用户自行 `opencode serve`，
-> 灵雀只按界面配置的地址连接。
+> 与 `fetch-opencode.mjs` 已移除，主窗口也不再是 opencode 官方 Web UI。opencode 由用户自行启动，
+> 灵雀只做连接桥：旧版 CLI（v1 `/session`）与官方 OpenCode 桌面版 2.x（v2 `/api/*`）都支持，
+> v2 由 `desktop/src-tauri/src/v2.rs` 翻译。本文中与「嵌入引擎 / 对话窗口白屏 / 引擎架构错配」
+> 相关的内容（§C 等）仅作历史档案。
 
 ---
 

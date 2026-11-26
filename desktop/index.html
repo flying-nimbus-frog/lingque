@@ -20,15 +20,9 @@
       </div>
       <div class="chips">
         <span id="chip-device" class="chip gray">设备 --</span>
-        <span id="chip-agent" class="chip gray">Agent --</span>
+        <span id="chip-agent" class="chip gray">opencode --</span>
       </div>
     </header>
-
-    <!-- ================= 页签 ================= -->
-    <nav class="tabs">
-      <button id="tab-device" class="tab active">设备</button>
-      <button id="btn-open-dialog" class="tab">对话</button>
-    </nav>
 
     <main class="content">
       <!-- ============ 设备 ============ -->
@@ -64,6 +58,27 @@
           <p id="account-msg" class="msg"></p>
         </div>
 
+        <!-- opencode 连接卡（灵雀只做连接桥，不内置/不启动 opencode） -->
+        <div class="card">
+          <div class="card-title">opencode 连接</div>
+          <p class="dim oc-hint">
+            灵雀不内置、不启动 opencode。请先在电脑终端运行
+            <code>opencode serve --port 4096</code>，再填写地址连接。
+          </p>
+          <div class="field">
+            <label>服务地址</label>
+            <input id="in-oc-url" placeholder="http://127.0.0.1:4096" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label>访问密码（可选）</label>
+            <input id="in-oc-pass" type="password" placeholder="未设置密码可留空" />
+          </div>
+          <div class="btn-row">
+            <button id="btn-oc-connect" class="btn primary">保存并连接</button>
+          </div>
+          <p id="oc-msg" class="msg"></p>
+        </div>
+
         <!-- 设备配对卡 -->
         <div class="card">
           <div class="card-title">设备配对</div>
@@ -92,14 +107,9 @@
           </div>
 
           <div id="sub-info" class="sub-info">
-            <div class="sub-price">
-              <span id="sub-price-main" class="sub-price-main">首月特惠 ¥4.9</span>
-              <span class="dim">之后每月 ¥19.9</span>
-            </div>
-            <div class="sub-points">
-              <span>· 手机远控本机</span>
-              <span>· 多设备连接</span>
-              <span>· 到期续费即恢复</span>
+            <div class="sub-hero">
+              <span id="sub-price-main" class="sub-big">¥--</span>
+              <span id="sub-price-note" class="dim">价格加载中</span>
             </div>
             <div class="btn-row">
               <button id="btn-subscribe" class="btn primary" disabled>微信支付</button>

@@ -1,14 +1,29 @@
 # 桌面端 Lingque 排障记录（Troubleshooting）
 
-> 本文记录一次真实的排障过程，供**任何智能体（AI 编码助手）**在遇到相似问题时参考。
+> 本文记录多次真实的排障过程，供**任何智能体（AI 编码助手）**在遇到相似问题时参考。
 > 目标是复现「问题 → 排查逻辑 → 根因 → 解决方案」的完整推理路径，而非只给结论。
-> 最后提交时间：2026-08-29
+> 最后提交时间：2026-09-04
+>
+> **2026-11 更新（灵雀与 opencode 解绑）**：桌面端不再打包/启动/内嵌 opencode，`resources/opencode/opencode.exe`
+> 与 `fetch-opencode.mjs` 已移除，主窗口也不再是 opencode 官方 Web UI。本文中与「嵌入引擎 / 对话窗口白屏 /
+> 引擎架构错配」相关的内容（§C 等）仅作历史档案，不再是当前架构。opencode 由用户自行 `opencode serve`，
+> 灵雀只按界面配置的地址连接。
 
 ---
 
 ## 0. 先说结论（给没时间看完整过程的人）
 
-在一台 macOS 上，**桌面端每次启动窗口都是白屏 / 时好时坏**（只有标题栏「Lingque」，内容区空白）。
+本机曾出现三类桌面端异常，各自根因差异极大，**先按窗口标题区分再排查**：
+
+| 症状 | 对应窗口 | 根因 | 解法 |
+|------|---------|------|------|
+| 主窗口 UI 缺失/旧 | `Lingque`（420×560 设备窗） | 未打完整 `.app` / 被假 `xattr` 破坏 bundle | 见下方 §A（xattr）、§C（架构错配） |
+| 对话窗口全白 | `灵雀 Lingque`（980×720 对话窗） | 打包进了 x86_64 引擎（arm64 机配 x64 opencode.exe） | 见下方 §C（架构错配） |
+| 订阅卡显示「无法查询订阅状态」 | 设备窗订阅卡 | Tauri 2 AppManifest 白名单模式下主窗口 capability 缺权限 | 见下方 §D（ACL 白名单） |
+
+---
+
+## A. 主窗口白屏 / bundle 损坏（老坑：假 xattr）
 
 **根因不是前端代码，也不是后端引擎，而是打包环节被环境里的一个「假 xattr」破坏：**
 
@@ -200,6 +215,60 @@ Finished 2 bundles at:
 | dev 模式排查 | `cd desktop && npm run tauri dev` |
 | 完整打包（带修复） | `PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" npx tauri build` |
 | 验证打包产物签名 | `codesign --verify --deep --strict .../Lingque.app` |
+
+---
+
+## C. 对话窗口白屏（新坑：opencode 引擎架构错配，2026-09-04）
+
+**症状**：设备窗（`Lingque`）正常，但「对话」窗口（`灵雀 Lingque`，980×720）整窗空白；窗口存在、标题正确，仅内容全白。
+
+**排查路径**（关键：先分清是哪个窗口白屏）：
+1. `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4097/` → 200（服务正常）
+2. 逐个 `curl` `/` 里的 JS/CSS 资产 → 全部 200（Web UI 资源正常）
+3. `/Applications/Lingque.app/Contents/MacOS/desktop 2>&1` 启动看 stderr：**未见前端报错，但注意 opencode 的 `--version` 警告**：
+   ```
+   warn: CPU lacks AVX support, strange crashes may occur. Reinstall Bun or use *-baseline build
+   ```
+4. `file` 引擎二进制 → 发现架构错配：
+   ```bash
+   file desktop/src-tauri/resources/opencode/opencode.exe
+   # → Mach-O 64-bit executable x86_64   ← 本机是 Apple M4 (arm64)!
+   ```
+5. 翻旧史：本机交叉构建过 x64 dmg，`resources/opencode/opencode.exe` 被那次构建写入 x64 版。而 `fetch-opencode.mjs` 的 `verify()` 只判 `spawnSync(bin, ["--version"]).status === 0`——**Rosetta 2 下 x64 二进制 `--version` 也能返回 0** → 误判「已有可用二进制」跳过下载 → 每次 `tauri build` 都打包 x64 引擎进 arm64 app → opencode Web UI 在缺 AVX 的运行时里崩溃 → 对话窗口白屏。主窗不受影响（前端在 Tauri 里，opencode 引擎只在后台 serve）。
+
+**修复**（已固化进 `desktop/scripts/fetch-opencode.mjs`，勿回退）：
+- `verify()` 改为**先读 Mach-O 头比对 cputype 与本机架构一致**，再跑 `--version`：
+  ```js
+  const b = fs.readFileSync(bin)
+  const cpu = b.readUInt32LE(4) // 小端 Mach-O cputype
+  const want = nativeArch === "x64" ? 0x01000007 : 0x0100000c // CPU_TYPE_X86_64 / ARM64
+  if (cpu !== want) return false
+  ```
+- 排查/修复命令：
+  ```bash
+  file desktop/src-tauri/resources/opencode/opencode.exe   # arm64 才对
+  rm desktop/src-tauri/resources/opencode/opencode.exe     # 删掉 x64 残留
+  node desktop/scripts/fetch-opencode.mjs                  # 重拉 arm64
+  PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" npx tauri build   # 完整重打包
+  ```
+
+**避坑清单**：
+1. **交叉构建有副作用**：`OPENCODE_TARGET_ARCH=x64` 构建会把本机 `resources/opencode/opencode.exe` 覆盖成 x64。交叉构建后**一定要执行一次本机构建**（beforeBuild 的 fetch 会自动重拉 arm64），否则下次 `tauri build` 打出的 arm64 app 里是错的引擎。
+2. Rosetta 会骗过「只测 exit code」的校验：**所有跨架构判断一律看 Mach-O cputype，不要依赖 `--version` 退出码**。
+3. 「对话窗口白屏但主窗正常」是这个坑的专属特征；主窗也白请先看 §A xattr。
+
+---
+
+## D. 订阅卡显示「无法查询订阅状态」（ACL 白名单漏授权，2026-09-04）
+
+**症状**：设备窗订阅卡提示「无法查询订阅状态，稍后重试」，`/api/subscription` 接口用真实 token curl 却返回 200 正常。
+
+**根因**：`desktop/src-tauri/build.rs` 用了 `AppManifest::commands(&[...])` 白名单模式。Tauri 2 规则：**一旦声明 AppManifest commands，所有命令（含自定义 IPC）都必须由 capability 显式授权**，主窗口走 `capabilities/default.json`（windows: ["main"]），对话窗口走 `capabilities/dialog.json`（remote）。只给 dialog.json 加 `allow-subscription-*`、漏了 default.json → 主窗口 `invoke("subscription_status")` 被 ACL 拒绝 → 前端 catch 吞错 → 显示「无法查询订阅状态」。
+
+**规避**：
+- 新增/调整 IPC 命令后，**两处都要登记**：`build.rs` 的 `commands(&[...])` + `capabilities/default.json` 与 `capabilities/dialog.json` 的 `allow-<command>`（按窗口实际用到的命令，别图省事只改一处）。
+- `dialog_inject.js` 用的命令清单 → dialog.json；`main.ts` 用的命令清单 → default.json，详见两文件顶部注释。
+- 判断技巧：ACL 拒绝在 WebView console 里是 `command xxx not allowed`；前端常见写法是 `catch` 掉不显示。用「真实接口 curl 正常但 UI 报错」的组合就能快速锁定是本进程层权限问题。
 
 ---
 

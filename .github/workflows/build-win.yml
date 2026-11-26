@@ -26,9 +26,8 @@ jobs:
           cd desktop
           npm install
 
-      # beforeBuildCommand 会依次执行 vite build + node scripts/fetch-opencode.mjs，
-      # 后者拉取官方单文件 opencode-windows-x64 引擎嵌入资源（~175MB）。
-      # 用户安装灵雀后即可直接用，无需再单独安装 opencode。
+      # beforeBuildCommand 只构建前端（vite build）；灵雀不再打包 opencode 引擎。
+      # opencode 由用户自行安装并运行，灵雀只做连接桥。
       - name: Build Windows Installer (NSIS)
         run: |
           cd desktop

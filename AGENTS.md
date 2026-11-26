@@ -33,6 +33,8 @@
 
 ### 桌面端（Tauri）
 
+> **2026-11 起灵雀与 opencode 解绑**：桌面端不打包、不启动、不内嵌 opencode（无内嵌 Web UI、无 `opencode.exe` 资源）；opencode 由用户自行安装运行，灵雀只做连接桥（账号 / 配对 / 中继 / 指令转发）。
+
 | 项目 | 值 |
 |------|-----|
 | App 路径 | `/Applications/Lingque.app`（显示名「灵雀 Lingque」） |
@@ -54,16 +56,14 @@
 - **Intel x86_64**（本机交叉编译，无需 Intel 电脑）：
   ```bash
   rustup target add x86_64-apple-darwin
-  cd desktop && OPENCODE_TARGET_ARCH=x64 PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" \
+  cd desktop && PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" \
     npx tauri build --target x86_64-apple-darwin
   ```
   → `src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/Lingque_<版本>_x64.dmg`
   **注意 Tauri 产物命名是 `x64`（不是 `x86_64`）**，官网下载链接必须同名。
-- **fetch-opencode.mjs 交叉支持**（已实现，勿回退）：
-  - `OPENCODE_TARGET_ARCH` 覆盖目标架构；交叉模式关掉 avx2/baseline 判断（本机 sysctl 探测不到目标机 CPU）
-  - 交叉时用 `verifyCross`（Mach-O 头读 cputype）替代实跑 `--version`（x64 二进制在 arm64 上跑不了）
-  - 下载用 `npm pack` 解包：`npm install` 会按本机 cpu 报 `notsup Valid cpu: x64 / Actual cpu: arm64`
-  - 交叉构建后本机 `resources/opencode/opencode.exe` 变成 x64；下次本机构建 beforeBuild 会自动重拉 arm64（勿手工干预）
+- **不再需要 `fetch-opencode.mjs` / `OPENCODE_TARGET_ARCH`**（2026-11 解绑）：
+  灵雀不再打包、不启动、不内嵌 opencode，双架构构建只编译前端 + Tauri 壳（产物几 MB）。
+  历史「引擎架构错配 → 对话窗口白屏」问题随之消失，相关排查仅作档案保留。
 - **GitHub Actions 兜底**（`.github/workflows/build-dmg.yml`，tag `v*` 或手动触发；macos-13=x64 / macos-14=arm64 矩阵）：
   - 踩过两个坑：① 忘了 `npm ci` → `npx tauri` not found（现在有了）；② 云端无本机证书 →
     `tauri.conf.json` 的 `signingIdentity` 报 keychain 找不到 → 必须 `--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'` ad-hoc 签名
@@ -80,20 +80,24 @@
   "device_token": "dt_...",
   "opencode_model": "",
   "opencode_variant": "high",
+  "opencode_url": "http://127.0.0.1:4096",
+  "opencode_password": "",
   "agent_dir": "/Users/xiaopeng/PycharmProjects"
 }
 ```
 
-### opencode serve
+### opencode serve（用户自行运行，灵雀不代启）
 
 | 项目 | 值 |
 |------|-----|
-| 路径 | `~/.bun/bin/opencode` |
-| 端口 | `4097`（固定，桌面端启动时自动拉起） |
-| 密码 | 动态生成，格式 `oc-remote-{timestamp}` |
-| 获取密码 | `ps eww $(pgrep -f "opencode serve") \| grep OPENCODE_SERVER_PASSWORD` |
-| 测试 API | `curl -u "opencode:<密码>" http://127.0.0.1:4097/global/health` |
-| 模型列表 | `curl -u "opencode:<密码>" http://127.0.0.1:4097/provider` |
+| 路径 | 用户自行安装（如 `~/.bun/bin/opencode`） |
+| 启动 | `opencode serve --port 4096`（端口可自定，需与灵雀界面里填的地址一致） |
+| 密码 | 可选；设置 `OPENCODE_SERVER_PASSWORD` 后把密码填进灵雀 |
+| 连接配置 | 灵雀主窗口「opencode 连接」卡：服务地址 + 访问密码 → 保存并连接 |
+| 测试 API | `curl http://127.0.0.1:4096/global/health`（设了密码则加 `-u "opencode:<密码>"`） |
+| 模型列表 | `curl http://127.0.0.1:4096/provider` |
+
+灵雀启动时**不会**再拉起 opencode；后台每 3 秒探测一次健康状态，用户单独启停 opencode 后界面状态会自动更新。
 
 ### Relay 中继
 
@@ -104,18 +108,18 @@
 | 本地日志 | `/tmp/lq_relay_local.log`、`/tmp/lq_relay_local2.log` |
 | 健康检查 | `curl http://127.0.0.1:8011/health` |
 
-### 手机端 Windows 引擎嵌入（2026-09：仅新增文件，未动内核）
+
+### 桌面端 Windows 构建（2026-11 起不再嵌引擎）
 
 | 项目 | 值 |
 |------|-----|
-| 引擎 | 官方 `opencode-windows-x64` **单文件二进制**（~175MB，自带运行时，用户无需另装 opencode） |
-| 嵌入方式 | `desktop/scripts/fetch-opencode.mjs` 已支持 `win32`（`platformMap` 含 win32→windows，`sourceBinary` 输出 `.exe`），在 Windows 上 `node scripts/fetch-opencode.mjs` 自动拉单文件进 `src-tauri/resources/opencode/opencode.exe` |
-| 安装包体积 | 约 200MB（贴片单文件引擎，**不要**打包整个 node/运行时/源码，否则会到 2G+） |
 | 构建 | `.github/workflows/build-win.yml`（`windows-latest`，tag `v*` 或手动触发）→ NSIS 安装包 |
 | 产物 | `desktop/src-tauri/target/release/bundle/nsis/*.exe` |
+| 安装包体积 | 仅前端 + Tauri 壳（几 MB，不再贴 175MB 的 opencode 单文件） |
+| opencode | 用户自行安装并运行 `opencode serve`，在灵雀界面填写地址连接 |
 | 签名 | 无证书时 NSIS 用 ad-hoc；正式发布需 Windows 代码签名（后续补） |
 
-**要点**：Windows 只嵌官方单文件引擎，不 fork opencode 内核、不做 rebrand；`signMacOs` 已用 `os.platform() !== 'darwin'` 保护，Windows 不会误跑 codesign。Tauri `bundle.windows.nsis` 已配置（perMachine、Simplified Chinese+English、lzma）。
+**要点**：`fetch-opencode.mjs` 已删除；`beforeBuildCommand` 只跑 `npm run build`。Windows 与 macOS 行为一致：灵雀只做连接桥。
 
 ### 手机端（Flutter iOS）
 
@@ -149,7 +153,8 @@ EOF
 
 ### 调试技巧
 
-- **桌面端白屏/打包报错：** 先看 `docs/DESKTOP-TROUBLESHOOTING.md`（含 `failed to run xattr`、PATH 里假 `xattr` 的根因与解法）。
+- **桌面端白屏/打包报错：** 先看 `docs/DESKTOP-TROUBLESHOOTING.md`（含 `failed to run xattr`、PATH 里假 `xattr`、AppManifest 白名单漏授权等坑；文档里「opencode 引擎架构错配」一节自 2026-11 解绑后已不适用）。
+- **手机发消息报「opencode 未连接」：** 灵雀不再代启 opencode。先在电脑终端运行 `opencode serve --port 4096`，再到灵雀主窗口「opencode 连接」卡填地址（有密码则填密码）→ 保存并连接；界面上方 chip 变绿即在线。
 - **查看桌面端日志：** 从终端启动可看 stderr：`/Applications/Lingque.app/Contents/MacOS/desktop 2>&1`
 - **手机发消息报"出错 opencode"：** 检查 `config.json` 中 `opencode_model` 是否为空；不为空时桌面端 `engine.rs:opencode_request()` 会尝试注入模型，若 provider 不存在则 opencode 报 `session.error`
 - **模型列表不显示：** 手机端 `_load()` 调用 `GET /agent/models` → relay → 桌面端 → opencode `/provider`，任一环节断开都会导致 `_models` 为空

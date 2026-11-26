@@ -4,18 +4,20 @@
  "version": "0.1.0",
  "identifier": "net.zhileai.lingque",
  "build": {
-  "beforeDevCommand": "node scripts/fetch-opencode.mjs && npm run dev",
+  "beforeDevCommand": "npm run dev",
   "devUrl": "http://localhost:1420",
-  "beforeBuildCommand": "npm run build && node scripts/fetch-opencode.mjs",
+  "beforeBuildCommand": "npm run build",
   "frontendDist": "../dist"
  },
  "app": {
   "withGlobalTauri": true,
   "windows": [
    {
-    "title": "Lingque",
-    "width": 420,
-    "height": 560,
+    "title": "灵雀 Lingque",
+    "width": 460,
+    "height": 720,
+    "minWidth": 400,
+    "minHeight": 560,
     "resizable": true,
     "decorations": true,
     "transparent": false,
@@ -30,10 +32,6 @@
  "bundle": {
   "active": true,
   "targets": "all",
-  "resources": [
-   "resources/opencode/opencode.exe",
-   "resources/opencode/LICENSE"
-  ],
   "macOS": {
    "signingIdentity": "Apple Development: 2857824134@qq.com (GR825C3992)"
   },
@@ -47,9 +45,6 @@
   "windows": {
    "nsis": {
     "installMode": "perMachine",
-    "startMenuFolder": false,
-    "createDesktopShortcut": false,
-    "createStartMenuShortcut": true,
     "languages": [
      "SimpChinese",
      "English"

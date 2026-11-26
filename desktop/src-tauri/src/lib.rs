@@ -2,6 +2,7 @@ mod agent;
 mod engine;
 mod relay;
 mod store;
+mod v2;
 
 use crate::store::{Settings, Store};
 use serde_json::json;
@@ -194,8 +195,16 @@ async fn subscription_poll(order_id: String, state: State<'_, AppState>) -> Resu
 
 // ---------- 外部 opencode 连接（灵雀不打包、不启动 opencode） ----------
 
+fn mode_name(mode: agent::ApiMode) -> &'static str {
+    match mode {
+        agent::ApiMode::Legacy => "legacy",
+        agent::ApiMode::V2 => "v2",
+    }
+}
+
 /// 保存外部 opencode 地址/密码，并立即探测一次。
-/// 用户需自行在终端运行 `opencode serve`（可配合 OPENCODE_SERVER_PASSWORD 设置密码）。
+/// 支持旧版 `opencode serve`（v1 协议）与官方 OpenCode 桌面版 2.x（v2 协议，
+/// 自动从 `~/.local/state/opencode/service.json` 读取访问密码）。
 #[tauri::command]
 async fn opencode_connect(
     url: String,
@@ -204,29 +213,37 @@ async fn opencode_connect(
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
     let url = agent::normalize_url(&url);
+    let entered = password.clone();
+    let dir = state.store.get().agent_dir;
+    let resolved = agent::resolve(&url, &password, &dir).await.ok_or_else(|| {
+        format!(
+            "连接失败：{url} 无响应或缺少访问密码。OpenCode 桌面版会自动读取本机凭据，请确认它正在运行"
+        )
+    })?;
     state.store.update(|cfg| {
-        cfg.opencode_url = url.clone();
-        cfg.opencode_password = password.clone();
+        cfg.opencode_url = resolved.url.clone();
+        // 桌面版自动读取的凭据不落盘；只有用户手填且确实有效的密码才持久化
+        cfg.opencode_password = if entered == resolved.password {
+            entered
+        } else {
+            String::new()
+        };
     });
     {
         let mut oc = state.opencode.lock().await;
-        oc.configure(url.clone(), password.clone());
+        oc.configure(
+            resolved.url.clone(),
+            resolved.password.clone(),
+            resolved.mode,
+        );
+        oc.set_running(true);
     }
-    let healthy = agent::health(&url, &password).await;
-    // 健康可达还不够：手机端走旧版 /session 协议，v2-only 服务（如 OpenCode 桌面版内置服务）
-    // 会返回 405，这里提前识别并给出明确提示。
-    let compatible = healthy && agent::legacy_compatible(&url, &password).await;
-    state.opencode.lock().await.set_running(compatible);
     engine::emit_status(&app, &state.store, &state.opencode).await;
-    if compatible {
-        Ok(json!({"connected": true, "url": url}))
-    } else if healthy {
-        Err("这个地址是 OpenCode 桌面版内置的 v2 服务，不支持手机端协议（会报 405）。请另开终端运行 `opencode serve --port 4096`（CLI 版）后再连接。".into())
-    } else {
-        Err(format!(
-            "连接失败：{url} 无响应。请先在电脑上运行 `opencode serve --port 4096`（或你自定的端口），再检查地址/密码"
-        ))
-    }
+    Ok(json!({
+        "connected": true,
+        "url": resolved.url,
+        "mode": mode_name(resolved.mode),
+    }))
 }
 
 /// 自动发现本机正在运行的 opencode（含官方 OpenCode 桌面版），保存并连接。
@@ -235,19 +252,30 @@ async fn opencode_discover(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    let password = state.store.get().opencode_password;
-    let found = agent::discover(&password).await.ok_or_else(|| {
-        "未发现本机 opencode 服务：请确认已运行 `opencode serve` 或已打开 OpenCode 桌面版".to_string()
-    })?;
-    state.store.update(|cfg| cfg.opencode_url = found.clone());
+    let s = state.store.get();
+    let found = agent::discover(&s.agent_dir, &s.opencode_password)
+        .await
+        .ok_or_else(|| {
+            "未发现本机 opencode 服务：请确认已运行 `opencode serve` 或已打开 OpenCode 桌面版"
+                .to_string()
+        })?;
+    state.store.update(|cfg| cfg.opencode_url = found.url.clone());
     {
         let mut oc = state.opencode.lock().await;
-        oc.configure(found.clone(), password);
+        oc.configure(found.url.clone(), found.password.clone(), found.mode);
         oc.set_running(true);
     }
-    lq_log!("[lingque] 自动发现本机 opencode: {found}");
+    lq_log!(
+        "[lingque] 自动发现本机 opencode: {} ({:?})",
+        found.url,
+        found.mode
+    );
     engine::emit_status(&app, &state.store, &state.opencode).await;
-    Ok(json!({"url": found, "connected": true}))
+    Ok(json!({
+        "url": found.url,
+        "mode": mode_name(found.mode),
+        "connected": true,
+    }))
 }
 
 #[tauri::command]
@@ -301,13 +329,13 @@ async fn agent_model_save(
 
 #[tauri::command]
 async fn agent_start(app: AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    // 「重连」语义：灵雀不启动 opencode，只探测用户自己运行的实例
-    let ok = state.opencode.lock().await.probe().await;
+    // 「重连」语义：灵雀不启动 opencode，只解析/发现用户自己运行的实例
+    let ok = connect_existing(&state.store, &state.opencode).await;
     engine::emit_status(&app, &state.store, &state.opencode).await;
     if ok {
         Ok(json!({"engine": "opencode", "running": true}))
     } else {
-        Err("opencode 未连接：请先在电脑上运行 opencode serve，并在灵雀里填写服务地址".into())
+        Err("opencode 未连接：请先打开 OpenCode 桌面版，或运行 opencode serve --port 4096".into())
     }
 }
 
@@ -370,7 +398,10 @@ async fn agent_req(
 #[tauri::command]
 async fn engine_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let s = state.store.get();
-    let running = state.opencode.lock().await.running();
+    let (running, mode) = {
+        let oc = state.opencode.lock().await;
+        (oc.running(), mode_name(oc.mode()))
+    };
     Ok(json!({
         "paired": s.paired(),
         "pending": !s.pending_token.is_empty(),
@@ -379,6 +410,7 @@ async fn engine_status(state: State<'_, AppState>) -> Result<serde_json::Value, 
         "agentRunning": running,
         "agentModel": if s.opencode_model.is_empty() { "opencode".to_string() } else { s.opencode_model.clone() },
         "agentUrl": s.opencode_url.clone(),
+        "agentMode": mode,
         "online": engine::ONLINE.load(std::sync::atomic::Ordering::Relaxed),
     }))
 }
@@ -394,6 +426,42 @@ fn window_prefs_save(collapsed: bool, state: State<'_, AppState>) -> Result<(), 
 }
 
 // ---------- 启动 ----------
+
+/// 解析/发现可用连接并写入客户端：
+/// 1. 先按已配置地址解析（v2 会自动读取 service.json 凭据）
+/// 2. 本机地址连不上时扫描本机 opencode 实例
+/// 3. 远端地址只解析，不扫描本机
+async fn connect_existing(
+    store: &Arc<Store>,
+    oc: &Arc<Mutex<agent::OpenCodeClient>>,
+) -> bool {
+    let s = store.get();
+    let mut found = agent::resolve(&s.opencode_url, &s.opencode_password, &s.agent_dir).await;
+    if found.is_none()
+        && (s.opencode_url.trim().is_empty() || agent::is_loopback(&s.opencode_url))
+    {
+        found = agent::discover(&s.agent_dir, &s.opencode_password).await;
+    }
+    match found {
+        Some(r) => {
+            let mut c = oc.lock().await;
+            let changed = r.url != c.base_url()
+                || r.password != c.password()
+                || r.mode != c.mode();
+            if changed {
+                lq_log!("[lingque] opencode 已连接: {} ({:?})", r.url, r.mode);
+                store.update(|cfg| cfg.opencode_url = r.url.clone());
+                c.configure(r.url.clone(), r.password.clone(), r.mode);
+            }
+            c.set_running(true);
+            true
+        }
+        None => {
+            oc.lock().await.set_running(false);
+            false
+        }
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -432,53 +500,34 @@ pub fn run() {
             let store_h = Arc::clone(&store);
             let opencode_h = Arc::clone(&opencode);
             tauri::async_runtime::spawn(async move {
-                let mut last: Option<bool> = None;
+                // 启动先解析一次（桌面版会从 service.json 自动取凭据）
+                let mut ok = connect_existing(&store_h, &opencode_h).await;
+                let mut last: Option<bool> = Some(ok);
+                engine::emit_status(&app_h, &store_h, &opencode_h).await;
                 let mut misses = 0u32;
-                // 启动时若已配置的服务可达但不支持手机端协议（如 OpenCode 桌面版 v2 服务），
-                // 记录为不可用并立即转入自动发现，避免手机端报 405。
-                let (mut need_discover, bad_url) = {
-                    let s = store_h.get();
-                    let incompatible = agent::is_loopback(&s.opencode_url)
-                        && agent::health(&s.opencode_url, &s.opencode_password).await
-                        && !agent::legacy_compatible(&s.opencode_url, &s.opencode_password).await;
-                    if incompatible {
-                        lq_log!("[lingque] 当前 opencode 不兼容手机端协议（405），尝试自动发现兼容实例…");
-                        (true, Some(s.opencode_url.clone()))
-                    } else {
-                        (false, None)
-                    }
-                };
+                let mut tick = 0u32;
                 loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    tick = tick.wrapping_add(1);
                     let s = store_h.get();
-                    let mut ok = agent::health(&s.opencode_url, &s.opencode_password).await;
-                    if bad_url.as_deref() == Some(s.opencode_url.as_str()) {
-                        ok = false;
-                    }
-                    misses = if ok { 0 } else { misses + 1 };
-                    if agent::is_loopback(&s.opencode_url) && (need_discover || misses >= 5) {
-                        need_discover = false;
+                    let healthy = agent::health(&s.opencode_url, &s.opencode_password).await;
+                    if healthy {
                         misses = 0;
-                        match agent::discover(&s.opencode_password).await {
-                            Some(found) => {
-                                if found != s.opencode_url {
-                                    lq_log!("[lingque] 自动发现本机 opencode: {found}");
-                                    store_h.update(|cfg| cfg.opencode_url = found.clone());
-                                    opencode_h
-                                        .lock()
-                                        .await
-                                        .configure(found.clone(), s.opencode_password.clone());
-                                }
-                                ok = true;
-                            }
-                            None => ok = false,
-                        }
+                        ok = true;
+                    } else {
+                        misses = misses.saturating_add(1);
+                    }
+                    // 每 ~30 秒复核一次（凭据可能随 OpenCode 重启变化）；
+                    // 连续 15 秒连不上也重新扫描本机。
+                    if tick % 10 == 0 || (!healthy && misses >= 5) {
+                        ok = connect_existing(&store_h, &opencode_h).await;
+                        misses = 0;
                     }
                     opencode_h.lock().await.set_running(ok);
                     if last != Some(ok) {
                         last = Some(ok);
                         engine::emit_status(&app_h, &store_h, &opencode_h).await;
                     }
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 }
             });
             Ok(())

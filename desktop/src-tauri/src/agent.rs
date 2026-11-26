@@ -1,8 +1,9 @@
 /// 外部 opencode 服务客户端。
 ///
 /// 灵雀**不打包、不启动、不内嵌** opencode：opencode 由用户自行安装并运行
-/// （例如 `opencode serve --port 4096`），灵雀只按配置的地址 + 可选密码连接它，
-/// 把手机端经中继下发的指令转发过去。两者可独立安装、独立升级、独立退出。
+/// （旧版 `opencode serve` 或官方 OpenCode 桌面版），灵雀只按配置的地址 +
+/// 可选密码连接它，把手机端经中继下发的指令转发过去。
+/// 旧版走 v1 `/session` 协议，桌面版 2.x 走 v2 `/api/*` 协议（由 `v2` 模块适配）。
 use base64::Engine;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +12,15 @@ use tokio::sync::mpsc;
 
 /// 连接配置（地址/密码/目录）变化时唤醒 SSE 长连接，让 engine 用新配置重连
 pub static CONFIG_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// 外部服务协议版本
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ApiMode {
+    /// 旧版 `/session` REST（opencode CLI 1.x）
+    Legacy,
+    /// 新版 `/api/*`（OpenCode 桌面版 2.x）
+    V2,
+}
 
 /// 外部服务的默认地址（opencode serve 的常用固定端口）
 pub fn default_url() -> String {
@@ -29,7 +39,7 @@ pub fn normalize_url(input: &str) -> String {
     u.trim_end_matches('/').to_string()
 }
 
-fn auth_header(password: &str) -> String {
+pub(crate) fn auth_header(password: &str) -> String {
     let cred = base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"));
     format!("Basic {cred}")
 }
@@ -100,39 +110,83 @@ pub fn candidate_urls() -> Vec<String> {
     urls
 }
 
-/// 自动发现本机正在运行的 opencode HTTP 服务（灵雀只连接，不启动）。
-/// 只接受兼容手机端 `/session` 协议的实例，跳过 OpenCode 桌面版内置的 v2 服务。
-pub async fn discover(password: &str) -> Option<String> {
-    for url in candidate_urls() {
-        if health(&url, password).await && legacy_compatible(&url, password).await {
-            return Some(url);
+/// 读取官方 OpenCode 桌面版后台服务凭据（service.json）。
+/// 桌面版每次启动会随机端口并生成新密码，地址匹配时返回该密码。
+pub fn service_password(url: &str) -> Option<String> {
+    let state = std::env::var("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/state")
+        });
+    let path = state.join("opencode").join("service.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let u = v.get("url")?.as_str()?;
+    if normalize_url(u) != normalize_url(url) {
+        return None;
+    }
+    v.get("password")?.as_str().map(|s| s.to_string())
+}
+
+/// 解析成功后的连接信息
+pub struct Resolved {
+    pub url: String,
+    pub password: String,
+    pub mode: ApiMode,
+}
+
+/// 探测一个地址：返回协议版本与可用凭据。
+/// - v2：`/openapi.json` 能用 Basic 认证拿到 OpenAPI 文档
+/// - legacy：`/session` 返回 JSON 数组
+pub async fn resolve(url: &str, password: &str, dir: &str) -> Option<Resolved> {
+    let url = normalize_url(url);
+    let mut candidates: Vec<String> = Vec::new();
+    if !password.is_empty() {
+        candidates.push(password.to_string());
+    }
+    if let Some(p) = service_password(&url) {
+        if !candidates.contains(&p) {
+            candidates.push(p);
+        }
+    }
+    if candidates.is_empty() {
+        candidates.push(String::new());
+    }
+    for pw in candidates {
+        if !health(&url, &pw).await {
+            continue;
+        }
+        let c = OpenCodeClient::new(url.clone(), pw.clone(), dir.to_string());
+        if let Ok((st, body)) = c.http_raw("GET", "/openapi.json", None).await {
+            if st == 200 && body.get("openapi").is_some() {
+                return Some(Resolved {
+                    url,
+                    password: pw,
+                    mode: ApiMode::V2,
+                });
+            }
+        }
+        if let Ok((st, body)) = c.http_raw("GET", "/session", None).await {
+            if st == 200 && body.is_array() {
+                return Some(Resolved {
+                    url,
+                    password: pw,
+                    mode: ApiMode::Legacy,
+                });
+            }
         }
     }
     None
 }
 
-/// 手机端协议（旧版 `/session` REST）兼容性探测：
-/// 用一个不存在的会话 id 请求 abort 路由，不产生任何数据。
-/// OpenCode 桌面版的新服务只暴露 `/api/*`，对旧路由返回 405 Method Not Allowed。
-pub async fn legacy_compatible(url: &str, password: &str) -> bool {
-    let base = normalize_url(url);
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    let mut req = client
-        .post(format!("{base}/session/__lingque_probe__/abort"))
-        .json(&json!({}));
-    if !password.is_empty() {
-        req = req.header("Authorization", auth_header(password));
+/// 自动发现本机正在运行的 opencode HTTP 服务（灵雀只连接，不启动）。
+pub async fn discover(dir: &str, password: &str) -> Option<Resolved> {
+    for url in candidate_urls() {
+        if let Some(r) = resolve(&url, password, dir).await {
+            return Some(r);
+        }
     }
-    match req.send().await {
-        Ok(r) => r.status().as_u16() != 405,
-        Err(_) => false,
-    }
+    None
 }
 
 pub struct OpenCodeClient {
@@ -140,6 +194,7 @@ pub struct OpenCodeClient {
     pub password: String,
     /// 工作目录：opencode 支持按请求用 `x-opencode-directory` 指定，无需重启进程
     pub dir: String,
+    mode: ApiMode,
     running: AtomicBool,
 }
 
@@ -149,14 +204,16 @@ impl OpenCodeClient {
             url: normalize_url(&url),
             password,
             dir,
+            mode: ApiMode::Legacy,
             running: AtomicBool::new(false),
         }
     }
 
-    /// 更新服务地址/密码（用户在界面上修改后调用）
-    pub fn configure(&mut self, url: String, password: String) {
+    /// 更新服务地址/密码/协议版本（连接成功或自动发现后调用）
+    pub fn configure(&mut self, url: String, password: String, mode: ApiMode) {
         self.url = normalize_url(&url);
         self.password = password;
+        self.mode = mode;
         self.running.store(false, Ordering::Relaxed);
         CONFIG_CHANGED.notify_waiters();
     }
@@ -178,6 +235,10 @@ impl OpenCodeClient {
         &self.dir
     }
 
+    pub fn mode(&self) -> ApiMode {
+        self.mode
+    }
+
     pub fn running(&self) -> bool {
         self.running.load(Ordering::Relaxed)
     }
@@ -186,16 +247,66 @@ impl OpenCodeClient {
         self.running.store(running, Ordering::Relaxed);
     }
 
-    /// 主动探测一次并更新在线状态
-    pub async fn probe(&self) -> bool {
-        let ok = health(&self.base_url(), &self.password).await;
-        self.set_running(ok);
-        ok
+    /// 原始 HTTP 请求：返回 (status, JSON)，供 v2 适配层使用。
+    /// 会自动带上 Basic 认证与 `x-opencode-directory`。
+    pub(crate) async fn http_raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), String> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| format!("HTTP 客户端创建失败: {e}"))?;
+        let url = format!("{}{}", self.base_url(), path);
+        let mut req = client
+            .request(
+                reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
+                    .unwrap_or(reqwest::Method::GET),
+                &url,
+            )
+            .header("Content-Type", "application/json");
+        if !self.password.is_empty() {
+            req = req.header("Authorization", auth_header(&self.password));
+        }
+        let dir = self.dir.trim();
+        if !dir.is_empty() {
+            req = req.header("x-opencode-directory", urlencoding::encode(dir).to_string());
+        }
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let res = req
+            .send()
+            .await
+            .map_err(|e| format!("opencode 请求失败（{url}）: {e}"))?;
+        let status = res.status().as_u16();
+        if status == 204 {
+            return Ok((status, Value::Null));
+        }
+        let text = res.text().await.unwrap_or_default();
+        let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        Ok((status, data))
     }
 
     /// SSE 事件流 → 转发通道（静态方法，不持锁）。
     /// 由 engine 的外层循环负责断线重连与配置刷新。
     pub async fn stream_events(
+        url: String,
+        password: String,
+        dir: String,
+        mode: ApiMode,
+        tx: mpsc::UnboundedSender<Value>,
+    ) {
+        if mode == ApiMode::V2 {
+            crate::v2::stream_events(url, password, dir, tx).await;
+        } else {
+            Self::stream_events_legacy(url, password, dir, tx).await;
+        }
+    }
+
+    async fn stream_events_legacy(
         url: String,
         password: String,
         dir: String,
@@ -233,7 +344,6 @@ impl OpenCodeClient {
                 for line in raw.lines() {
                     if let Some(data) = line.strip_prefix("data: ") {
                         if let Ok(ev) = serde_json::from_str::<Value>(data) {
-                            // 只发原始 opencode 事件；包装由引擎出口统一完成
                             let _ = tx.send(ev);
                         }
                     }
@@ -242,8 +352,25 @@ impl OpenCodeClient {
         }
     }
 
-    /// 执行 opencode REST 指令（代理手机端 cmd 与本地请求）
+    /// 执行 opencode 指令（代理手机端 cmd 与本地请求）。
+    /// v2 服务由 `v2` 模块做协议翻译；旧版直接转发。
     pub async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        if self.mode == ApiMode::V2 {
+            // 保持与旧版相同的 {ok,data}/{ok,error} 包装，引擎出口无需区分版本
+            return match crate::v2::request(self, method, path, body).await {
+                Ok(data) => Ok(json!({"ok": true, "data": data})),
+                Err(e) => Ok(json!({"ok": false, "error": e})),
+            };
+        }
+        self.request_legacy(method, path, body).await
+    }
+
+    async fn request_legacy(
         &self,
         method: &str,
         path: &str,
@@ -284,8 +411,6 @@ impl OpenCodeClient {
         if status.is_success() {
             Ok(json!({"ok": true, "data": data}))
         } else {
-            // 附上响应体里的原因（如 Session not found / Permission request not found），
-            // 手机端可据此区分「会话不存在」与「该权限已被处理」
             let reason = data
                 .get("message")
                 .and_then(|m| m.as_str())

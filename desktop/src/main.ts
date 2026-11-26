@@ -14,7 +14,14 @@ type St = {
   agentRunning: boolean;
   email: string;
   agentUrl?: string;
+  agentMode?: string;
 };
+
+function modeLabel(mode?: string): string {
+  if (mode === "v2") return "新版 v2";
+  if (mode === "legacy") return "旧版";
+  return "";
+}
 
 type Sub = {
   subscribed: boolean;
@@ -159,10 +166,11 @@ function renderSub() {
 // ---------- opencode 连接（外部服务，灵雀不代启） ----------
 
 /** 把发现的地址回填到输入框并同步状态 */
-function applyDiscoveredUrl(url: string) {
+function applyDiscoveredUrl(url: string, mode?: string) {
   ($("in-oc-url") as HTMLInputElement).value = url;
-  $("oc-msg").textContent = `✅ 已发现并连接 ${url}`;
-  st = { ...st, agentRunning: true };
+  const label = modeLabel(mode);
+  $("oc-msg").textContent = `✅ 已发现并连接 ${url}${label ? `（${label}）` : ""}`;
+  st = { ...st, agentRunning: true, agentUrl: url, agentMode: mode };
   refreshStatus();
 }
 
@@ -171,8 +179,8 @@ $("btn-oc-discover").onclick = async () => {
   btn.disabled = true;
   $("oc-msg").textContent = "正在扫描本机 opencode…";
   try {
-    const r = (await invoke("opencode_discover")) as { url: string };
-    applyDiscoveredUrl(r.url);
+    const r = (await invoke("opencode_discover")) as { url: string; mode?: string };
+    applyDiscoveredUrl(r.url, r.mode);
   } catch (e) {
     $("oc-msg").textContent = `❌ ${e}`;
     st = { ...st, agentRunning: false };
@@ -189,9 +197,13 @@ $("btn-oc-connect").onclick = async () => {
   btn.disabled = true;
   $("oc-msg").textContent = "连接中…";
   try {
-    const r = (await invoke("opencode_connect", { url, password })) as { url: string };
-    $("oc-msg").textContent = `✅ 已连接 ${r.url}`;
-    st = { ...st, agentRunning: true };
+    const r = (await invoke("opencode_connect", { url, password })) as {
+      url: string;
+      mode?: string;
+    };
+    const label = modeLabel(r.mode);
+    $("oc-msg").textContent = `✅ 已连接 ${r.url}${label ? `（${label}）` : ""}`;
+    st = { ...st, agentRunning: true, agentUrl: r.url, agentMode: r.mode };
     refreshStatus();
   } catch (e) {
     $("oc-msg").textContent = `❌ ${e}`;
@@ -298,7 +310,13 @@ $("btn-subscribe").onclick = async () => {
 // ---------- 初始化 ----------
 async function init() {
   listen("engine-status", (e) => {
-    st = { ...st, ...(e.payload as Partial<St>) };
+    const p = e.payload as Partial<St>;
+    st = { ...st, ...p };
+    // 后台自动发现/重连后同步地址输入框（用户正在编辑时不打断）
+    if (p.agentUrl) {
+      const input = $("in-oc-url") as HTMLInputElement;
+      if (document.activeElement !== input) input.value = p.agentUrl;
+    }
     if (st.loggedIn && !sub) {
       loadSub().then(() => renderSub());
     }

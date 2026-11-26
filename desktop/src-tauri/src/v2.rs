@@ -1,0 +1,961 @@
+//! OpenCode 桌面版 2.x（v2 `/api/*`）→ 灵雀/手机端 v1 `/session` 协议适配。
+//!
+//! 手机端（Flutter）是为旧版 opencode 协议写的：`GET /session`、`POST /session`、
+//! `prompt_async`、`POST /event` 等。官方 OpenCode 桌面版 2.x 只提供 `/api/*`
+//! 新接口，且请求/响应/事件结构都不同。本模块在桌面端做一层翻译，使手机端
+//! 无需改动即可继续使用。
+use crate::agent::{auth_header, normalize_url, OpenCodeClient, CONFIG_CHANGED};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use tokio::sync::mpsc;
+
+fn http_err(status: u16, path: &str, data: &Value) -> String {
+    let reason = data
+        .get("message")
+        .and_then(|m| m.as_str())
+        .or_else(|| data.pointer("/data/message").and_then(|m| m.as_str()));
+    match reason {
+        Some(m) => format!("HTTP {status} {path} ({m})"),
+        None => format!("HTTP {status} {path}"),
+    }
+}
+
+fn map_session(s: &Value) -> Value {
+    let id = s.get("id").cloned().unwrap_or(Value::Null);
+    let title = s.get("title").cloned().unwrap_or(json!(""));
+    let directory = s
+        .pointer("/location/directory")
+        .cloned()
+        .unwrap_or(json!(""));
+    let created = s.pointer("/time/created").cloned().unwrap_or(json!(0));
+    let updated = s
+        .pointer("/time/updated")
+        .cloned()
+        .unwrap_or_else(|| created.clone());
+    json!({
+        "id": id,
+        "title": title,
+        "directory": directory,
+        "time": {"created": created, "updated": updated},
+    })
+}
+
+/// v2 消息列表 → 手机端 v1 `{info, parts}` 结构（按时间正序）。
+fn map_messages(data: &Value) -> Value {
+    let empty = Vec::new();
+    let arr = data
+        .get("data")
+        .and_then(|d| d.as_array())
+        .unwrap_or(&empty);
+    let mut out: Vec<Value> = Vec::new();
+    // v2 按最新在前返回；手机端需要正序
+    for m in arr.iter().rev() {
+        let mtype = m.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        // idle / 压缩等过程消息在手机端没有对应渲染
+        if mtype == "idle" || mtype.starts_with("compaction") {
+            continue;
+        }
+        let id = m.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        let created = m
+            .pointer("/time/created")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        let role = if mtype == "user" { "user" } else { "assistant" };
+        let mut parts: Vec<Value> = Vec::new();
+        if role == "user" {
+            let text = m.get("text").and_then(|x| x.as_str()).unwrap_or("");
+            if !text.is_empty() {
+                parts.push(json!({
+                    "id": format!("{id}:text:0"),
+                    "type": "text",
+                    "text": text,
+                    "messageID": id,
+                }));
+            }
+        } else if let Some(content) = m.get("content").and_then(|c| c.as_array()) {
+            let mut text_ord = 0usize;
+            let mut reasoning_ord = 0usize;
+            for c in content {
+                match c.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                    "text" => {
+                        parts.push(json!({
+                            "id": format!("{id}:text:{text_ord}"),
+                            "type": "text",
+                            "text": c.get("text").cloned().unwrap_or(json!("")),
+                            "messageID": id,
+                        }));
+                        text_ord += 1;
+                    }
+                    "reasoning" => {
+                        parts.push(json!({
+                            "id": format!("{id}:reasoning:{reasoning_ord}"),
+                            "type": "reasoning",
+                            "text": c.get("text").cloned().unwrap_or(json!("")),
+                            "messageID": id,
+                        }));
+                        reasoning_ord += 1;
+                    }
+                    "tool" => {
+                        parts.push(json!({
+                            "id": c.get("id").cloned().unwrap_or(Value::Null),
+                            "type": "tool",
+                            "tool": c.get("name").cloned().unwrap_or(json!("tool")),
+                            "state": c.get("state").cloned().unwrap_or(Value::Null),
+                            "input": c.pointer("/state/input").cloned().unwrap_or(Value::Null),
+                            "messageID": id,
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.push(json!({
+            "info": {"id": id, "role": role, "time": {"created": created}},
+            "parts": parts,
+        }));
+    }
+    Value::Array(out)
+}
+
+fn prompt_text(body: &Option<Value>) -> String {
+    body.as_ref()
+        .and_then(|b| b.get("parts"))
+        .and_then(|p| p.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("text"))
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// 旧版请求 → v2 请求
+pub async fn request(
+    oc: &OpenCodeClient,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let (path_only, query) = path.split_once('?').unwrap_or((path, ""));
+    let seg: Vec<&str> = path_only
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    let m = method.to_uppercase();
+    let m = m.as_str();
+    match (m, seg.as_slice()) {
+        ("GET", ["session"]) => list_sessions(oc).await,
+        ("POST", ["session"]) => create_session(oc, &body).await,
+        ("GET", ["session", "status"]) => session_status(oc).await,
+        ("POST", ["session", "abort"]) => abort_all(oc).await,
+        ("GET", ["session", sid, "message"]) => session_messages(oc, sid, query).await,
+        ("POST", ["session", sid, "prompt_async"]) => prompt(oc, sid, &body).await,
+        ("POST", ["session", sid, "abort"]) => interrupt(oc, sid).await,
+        ("POST", ["session", sid, "permissions", pid]) => {
+            permission_reply(oc, sid, pid, &body).await
+        }
+        ("PATCH", ["session", sid]) => rename_session(oc, sid, &body).await,
+        _ => Err(format!("不支持的指令（v2 适配层）: {m} {path}")),
+    }
+}
+
+async fn list_sessions(oc: &OpenCodeClient) -> Result<Value, String> {
+    let (st, data) = oc.http_raw("GET", "/api/session", None).await?;
+    if st >= 300 {
+        return Err(http_err(st, "/api/session", &data));
+    }
+    let rows = data
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Ok(Value::Array(rows.iter().map(map_session).collect()))
+}
+
+async fn create_session(oc: &OpenCodeClient, body: &Option<Value>) -> Result<Value, String> {
+    let title = body
+        .as_ref()
+        .and_then(|b| b.get("title"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("手机新会话");
+    let mut payload = json!({"title": title});
+    if !oc.dir().trim().is_empty() {
+        payload["location"] = json!({"directory": oc.dir()});
+    }
+    let (st, data) = oc.http_raw("POST", "/api/session", Some(payload)).await?;
+    if st >= 300 {
+        return Err(http_err(st, "/api/session", &data));
+    }
+    Ok(map_session(data.get("data").unwrap_or(&Value::Null)))
+}
+
+async fn session_status(oc: &OpenCodeClient) -> Result<Value, String> {
+    let (st, data) = oc.http_raw("GET", "/api/session/active", None).await?;
+    if st >= 300 {
+        return Err(http_err(st, "/api/session/active", &data));
+    }
+    let mut out = serde_json::Map::new();
+    if let Some(obj) = data.get("data").and_then(|d| d.as_object()) {
+        for (sid, v) in obj {
+            if v.get("type").and_then(|t| t.as_str()) == Some("running") {
+                out.insert(sid.clone(), json!({"type": "busy"}));
+            }
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+async fn session_messages(
+    oc: &OpenCodeClient,
+    sid: &str,
+    query: &str,
+) -> Result<Value, String> {
+    let limit = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("limit="))
+        .unwrap_or("200");
+    let path = format!("/api/session/{sid}/message?limit={limit}");
+    let (st, data) = oc.http_raw("GET", &path, None).await?;
+    if st >= 300 {
+        return Err(http_err(st, &path, &data));
+    }
+    Ok(map_messages(&data))
+}
+
+async fn prompt(oc: &OpenCodeClient, sid: &str, body: &Option<Value>) -> Result<Value, String> {
+    let text = prompt_text(body);
+    if text.trim().is_empty() {
+        return Err("消息内容为空".into());
+    }
+    // 手机端按消息下发模型/思考力度：v2 需要先切换会话模型
+    if let Some(model) = body.as_ref().and_then(|b| b.get("model")) {
+        let mid = model
+            .get("modelID")
+            .or_else(|| model.get("id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let pid = model
+            .get("providerID")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        if !mid.is_empty() && !pid.is_empty() {
+            let mut mref = json!({"id": mid, "providerID": pid});
+            if let Some(v) = model.get("variant").and_then(|x| x.as_str()) {
+                if !v.is_empty() && v != "默认" {
+                    mref["variant"] = json!(v);
+                }
+            }
+            let p = format!("/api/session/{sid}/model");
+            let (st, data) = oc
+                .http_raw("POST", &p, Some(json!({"model": mref})))
+                .await?;
+            if st >= 300 {
+                return Err(http_err(st, &p, &data));
+            }
+        }
+    }
+    let p = format!("/api/session/{sid}/prompt");
+    let (st, data) = oc
+        .http_raw("POST", &p, Some(json!({"text": text})))
+        .await?;
+    if st >= 300 {
+        return Err(http_err(st, &p, &data));
+    }
+    Ok(json!({"ok": true}))
+}
+
+async fn interrupt(oc: &OpenCodeClient, sid: &str) -> Result<Value, String> {
+    let p = format!("/api/session/{sid}/interrupt");
+    let (st, data) = oc.http_raw("POST", &p, None).await?;
+    if st >= 300 {
+        return Err(http_err(st, &p, &data));
+    }
+    Ok(json!(true))
+}
+
+/// 手机端「运行」页用的是无会话 id 的 `/session/abort`：中断当前所有运行中的会话。
+async fn abort_all(oc: &OpenCodeClient) -> Result<Value, String> {
+    if let Ok((st, data)) = oc.http_raw("GET", "/api/session/active", None).await {
+        if st < 300 {
+            if let Some(obj) = data.get("data").and_then(|d| d.as_object()) {
+                for (sid, v) in obj {
+                    if v.get("type").and_then(|t| t.as_str()) == Some("running") {
+                        let _ = oc
+                            .http_raw(
+                                "POST",
+                                &format!("/api/session/{sid}/interrupt"),
+                                None,
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
+    }
+    Ok(json!(true))
+}
+
+async fn permission_reply(
+    oc: &OpenCodeClient,
+    sid: &str,
+    pid: &str,
+    body: &Option<Value>,
+) -> Result<Value, String> {
+    let resp = body
+        .as_ref()
+        .and_then(|b| b.get("response"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("once");
+    let decision = match resp {
+        "always" => "always",
+        "reject" => "reject",
+        _ => "once",
+    };
+    let p = format!("/api/session/{sid}/permission/{pid}/reply");
+    let (st, data) = oc
+        .http_raw("POST", &p, Some(json!({"decision": decision})))
+        .await?;
+    if st == 404 {
+        // 手机端依赖这个文案判断「权限已被处理」
+        return Err(format!(
+            "HTTP 404 /session/{sid}/permissions/{pid} (Permission request not found)"
+        ));
+    }
+    if st >= 300 {
+        return Err(http_err(st, &p, &data));
+    }
+    Ok(json!(true))
+}
+
+async fn rename_session(
+    oc: &OpenCodeClient,
+    sid: &str,
+    body: &Option<Value>,
+) -> Result<Value, String> {
+    let title = body
+        .as_ref()
+        .and_then(|b| b.get("title"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("");
+    if title.is_empty() {
+        return Ok(json!(true));
+    }
+    let p = format!("/api/session/{sid}");
+    let (st, data) = oc
+        .http_raw("PATCH", &p, Some(json!({"title": title})))
+        .await?;
+    if st >= 300 {
+        return Err(http_err(st, &p, &data));
+    }
+    Ok(json!(true))
+}
+
+/// `/agent/models`：v2 `/api/model` → 手机端扁平模型列表
+pub async fn models(oc: &OpenCodeClient) -> Result<Value, String> {
+    let (st, data) = oc.http_raw("GET", "/api/model", None).await?;
+    if st >= 300 {
+        return Err(http_err(st, "/api/model", &data));
+    }
+    let mut out: Vec<Value> = Vec::new();
+    let empty = Vec::new();
+    let rows = data
+        .get("data")
+        .and_then(|d| d.as_array())
+        .unwrap_or(&empty);
+    for m in rows {
+        if m.get("type").and_then(|t| t.as_str()) != Some("chat") {
+            continue;
+        }
+        if m.pointer("/capabilities/tools").and_then(|t| t.as_bool()) == Some(false) {
+            continue;
+        }
+        let mid = m
+            .get("modelID")
+            .or_else(|| m.get("id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let pid = m
+            .get("providerID")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        if mid.is_empty() || pid.is_empty() {
+            continue;
+        }
+        let name = m.get("name").and_then(|x| x.as_str()).unwrap_or(mid);
+        let mut variants = serde_json::Map::new();
+        if let Some(vs) = m.get("variants").and_then(|x| x.as_array()) {
+            for v in vs {
+                if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                    variants.insert(id.to_string(), json!({}));
+                }
+            }
+        }
+        out.push(json!({
+            "providerID": pid,
+            "modelID": mid,
+            "name": name,
+            "variants": variants,
+        }));
+    }
+    Ok(Value::Array(out))
+}
+
+// ---------- 事件翻译 ----------
+
+fn v1(event_type: &str, properties: Value) -> Value {
+    json!({"type": event_type, "properties": properties})
+}
+
+fn sid_of(d: &Value) -> &str {
+    d.get("sessionID").and_then(|x| x.as_str()).unwrap_or("")
+}
+
+fn mid_of(d: &Value) -> &str {
+    d.get("assistantMessageID")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+}
+
+fn ordinal_of(d: &Value) -> u64 {
+    d.get("ordinal").and_then(|x| x.as_u64()).unwrap_or(0)
+}
+
+pub struct EventAdapter {
+    /// 已经发过 message.created 的消息 id
+    messages: HashSet<String>,
+    /// 工具 part id → 工具名
+    tool_names: HashMap<String, String>,
+    /// 工具 part id → 已解析的 input
+    tool_inputs: HashMap<String, Value>,
+}
+
+impl EventAdapter {
+    pub fn new() -> Self {
+        EventAdapter {
+            messages: HashSet::new(),
+            tool_names: HashMap::new(),
+            tool_inputs: HashMap::new(),
+        }
+    }
+
+    fn ensure_message(&mut self, sid: &str, mid: &str, created: Value) -> Vec<Value> {
+        if mid.is_empty() || !self.messages.insert(mid.to_string()) {
+            return Vec::new();
+        }
+        vec![v1(
+            "message.created",
+            json!({
+                "sessionID": sid,
+                "info": {"id": mid, "role": "assistant", "time": {"created": created}},
+            }),
+        )]
+    }
+
+    pub fn translate(&mut self, ev: &Value) -> Vec<Value> {
+        let t = ev.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        let d = ev.get("data").unwrap_or(&Value::Null);
+        let sid = sid_of(d);
+        let mid = mid_of(d);
+        let created = ev.get("created").cloned().unwrap_or(json!(0));
+        match t {
+            "session.execution.started" => vec![v1(
+                "session.status",
+                json!({"sessionID": sid, "status": {"type": "busy"}}),
+            )],
+            "session.step.started" => self.ensure_message(sid, mid, created),
+            "session.text.started" | "session.reasoning.started" => {
+                let kind = if t.contains("reasoning") {
+                    "reasoning"
+                } else {
+                    "text"
+                };
+                let pid = format!("{mid}:{kind}:{}", ordinal_of(d));
+                let mut out = self.ensure_message(sid, mid, created);
+                out.push(v1(
+                    "message.part.updated",
+                    json!({
+                        "sessionID": sid,
+                        "part": {
+                            "id": pid,
+                            "type": kind,
+                            "text": "",
+                            "messageID": mid,
+                        },
+                    }),
+                ));
+                out
+            }
+            "session.text.delta" | "session.reasoning.delta" => {
+                let kind = if t.contains("reasoning") {
+                    "reasoning"
+                } else {
+                    "text"
+                };
+                let pid = format!("{mid}:{kind}:{}", ordinal_of(d));
+                vec![v1(
+                    "message.part.delta",
+                    json!({
+                        "sessionID": sid,
+                        "messageID": mid,
+                        "partID": pid,
+                        "delta": d.get("delta").cloned().unwrap_or(json!("")),
+                    }),
+                )]
+            }
+            "session.text.ended" | "session.reasoning.ended" => {
+                let kind = if t.contains("reasoning") {
+                    "reasoning"
+                } else {
+                    "text"
+                };
+                let pid = format!("{mid}:{kind}:{}", ordinal_of(d));
+                let mut out = self.ensure_message(sid, mid, created);
+                out.push(v1(
+                    "message.part.updated",
+                    json!({
+                        "sessionID": sid,
+                        "part": {
+                            "id": pid,
+                            "type": kind,
+                            "text": d.get("text").cloned().unwrap_or(json!("")),
+                            "messageID": mid,
+                        },
+                    }),
+                ));
+                out
+            }
+            "session.tool.input.started" => {
+                let id = d.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                let name = d.get("name").and_then(|x| x.as_str()).unwrap_or("tool");
+                if id.is_empty() {
+                    return Vec::new();
+                }
+                self.tool_names.insert(id.to_string(), name.to_string());
+                self.tool_inputs.insert(id.to_string(), json!({}));
+                let mut out = self.ensure_message(sid, mid, created);
+                out.push(v1(
+                    "message.part.updated",
+                    json!({
+                        "sessionID": sid,
+                        "part": {
+                            "id": id,
+                            "type": "tool",
+                            "tool": name,
+                            "state": {"status": "pending", "input": {}},
+                            "messageID": mid,
+                        },
+                    }),
+                ));
+                out
+            }
+            "session.tool.called" => {
+                let id = d.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                if id.is_empty() {
+                    return Vec::new();
+                }
+                let input = d.get("input").cloned().unwrap_or(json!({}));
+                self.tool_inputs.insert(id.to_string(), input.clone());
+                let name = self
+                    .tool_names
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| "tool".to_string());
+                vec![v1(
+                    "message.part.updated",
+                    json!({
+                        "sessionID": sid,
+                        "part": {
+                            "id": id,
+                            "type": "tool",
+                            "tool": name,
+                            "state": {"status": "running", "input": input},
+                            "messageID": mid,
+                        },
+                    }),
+                )]
+            }
+            "session.tool.progress" => {
+                let id = d.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                if id.is_empty() {
+                    return Vec::new();
+                }
+                let input = self
+                    .tool_inputs
+                    .get(id)
+                    .cloned()
+                    .unwrap_or(json!({}));
+                let name = self
+                    .tool_names
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| "tool".to_string());
+                vec![v1(
+                    "message.part.updated",
+                    json!({
+                        "sessionID": sid,
+                        "part": {
+                            "id": id,
+                            "type": "tool",
+                            "tool": name,
+                            "state": {
+                                "status": "running",
+                                "input": input,
+                                "metadata": d.get("metadata").cloned().unwrap_or(Value::Null),
+                            },
+                            "messageID": mid,
+                        },
+                    }),
+                )]
+            }
+            "session.tool.success" | "session.tool.failed" => {
+                let id = d.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                if id.is_empty() {
+                    return Vec::new();
+                }
+                let input = self
+                    .tool_inputs
+                    .get(id)
+                    .cloned()
+                    .unwrap_or(json!({}));
+                let name = self
+                    .tool_names
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| "tool".to_string());
+                let ok = t == "session.tool.success";
+                let mut state = json!({
+                    "status": if ok { "completed" } else { "error" },
+                    "input": input,
+                });
+                if let Some(content) = d.get("content") {
+                    state["content"] = content.clone();
+                }
+                if let Some(meta) = d.get("metadata") {
+                    state["metadata"] = meta.clone();
+                }
+                if !ok {
+                    if let Some(err) = d.get("error") {
+                        state["error"] = err.clone();
+                    }
+                }
+                vec![v1(
+                    "message.part.updated",
+                    json!({
+                        "sessionID": sid,
+                        "part": {
+                            "id": id,
+                            "type": "tool",
+                            "tool": name,
+                            "state": state,
+                            "messageID": mid,
+                        },
+                    }),
+                )]
+            }
+            "session.execution.succeeded" | "session.execution.interrupted" => vec![
+                v1(
+                    "session.status",
+                    json!({"sessionID": sid, "status": {"type": "idle"}}),
+                ),
+                v1("session.idle", json!({"sessionID": sid})),
+            ],
+            "session.execution.failed" => vec![v1(
+                "session.error",
+                json!({
+                    "sessionID": sid,
+                    "error": d.get("error").cloned().unwrap_or_else(|| d.clone()),
+                }),
+            )],
+            "session.status" => vec![v1(
+                "session.status",
+                json!({
+                    "sessionID": sid,
+                    "status": d.get("status").cloned().unwrap_or(Value::Null),
+                }),
+            )],
+            "session.idle" => vec![v1("session.idle", json!({"sessionID": sid}))],
+            "permission.asked" => vec![v1(
+                "permission.asked",
+                json!({
+                    "id": d.get("id").cloned().unwrap_or(Value::Null),
+                    "sessionID": sid,
+                    "permission": d.get("action").cloned().unwrap_or(json!("unknown")),
+                    "patterns": d.get("resources").cloned().unwrap_or(json!([])),
+                    "metadata": d.get("metadata").cloned().unwrap_or(json!({})),
+                    "userText": d.get("message").cloned().unwrap_or(Value::Null),
+                }),
+            )],
+            "permission.replied" => vec![v1(
+                "permission.replied",
+                json!({
+                    "id": d.get("id").cloned().unwrap_or(Value::Null),
+                    "sessionID": sid,
+                }),
+            )],
+            "session.inbox.enqueued" => {
+                let inbox = d
+                    .get("inboxID")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                let text = d
+                    .pointer("/item/payload/text")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                if inbox.is_empty() || text.is_empty() {
+                    return Vec::new();
+                }
+                vec![
+                    v1(
+                        "message.created",
+                        json!({
+                            "sessionID": sid,
+                            "info": {
+                                "id": inbox,
+                                "role": "user",
+                                "time": {"created": created},
+                            },
+                        }),
+                    ),
+                    v1(
+                        "message.part.updated",
+                        json!({
+                            "sessionID": sid,
+                            "part": {
+                                "id": format!("{inbox}:text:0"),
+                                "type": "text",
+                                "text": text,
+                                "messageID": inbox,
+                            },
+                        }),
+                    ),
+                ]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// 订阅 v2 `/api/event`，把事件翻译成手机端认识的 v1 事件。
+pub async fn stream_events(
+    url: String,
+    password: String,
+    dir: String,
+    tx: mpsc::UnboundedSender<Value>,
+) {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/event", normalize_url(&url));
+    let mut req = client.get(&url);
+    if !password.is_empty() {
+        req = req.header("Authorization", auth_header(&password));
+    }
+    // v2 的 /api/event 是全局事件流；不要带 x-opencode-directory，
+    // 否则只能收到该目录的事件（手机可能查看其它目录的历史会话）。
+    let _ = dir;
+    let res = match req.send().await {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    if !res.status().is_success() {
+        return;
+    }
+    let stream = res.bytes_stream();
+    let mut stream = Box::pin(stream);
+    use futures_util::StreamExt;
+    let mut buf = String::new();
+    let mut adapter = EventAdapter::new();
+    loop {
+        let chunk = tokio::select! {
+            _ = CONFIG_CHANGED.notified() => break,
+            c = stream.next() => c,
+        };
+        let Some(chunk) = chunk else { break };
+        let Ok(bytes) = chunk else { break };
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buf.find("\n\n") {
+            let raw = buf[..pos].to_string();
+            buf = buf[pos + 2..].to_string();
+            for line in raw.lines() {
+                if let Some(data) = line.strip_prefix("data: ") {
+                    if let Ok(ev) = serde_json::from_str::<Value>(data) {
+                        for out in adapter.translate(&ev) {
+                            let _ = tx.send(out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{discover, ApiMode, OpenCodeClient};
+
+    fn ev(t: &str, data: Value) -> Value {
+        json!({"id":"evt_test","created":1000,"type":t,"data":data})
+    }
+
+    #[test]
+    fn translates_stream_and_tool_events() {
+        let mut a = EventAdapter::new();
+        let sid = "ses_test";
+        let mid = "msg_assistant";
+        let out = a.translate(&ev(
+            "session.step.started",
+            json!({"sessionID": sid, "assistantMessageID": mid}),
+        ));
+        assert_eq!(out[0]["type"], "message.created");
+        assert_eq!(out[0]["properties"]["info"]["id"], mid);
+
+        let out = a.translate(&ev(
+            "session.text.started",
+            json!({"sessionID": sid, "assistantMessageID": mid, "ordinal": 0}),
+        ));
+        assert_eq!(out[0]["type"], "message.part.updated");
+        let pid = out[0]["properties"]["part"]["id"].as_str().unwrap().to_string();
+        assert_eq!(pid, format!("{mid}:text:0"));
+
+        let out = a.translate(&ev(
+            "session.text.delta",
+            json!({"sessionID": sid, "assistantMessageID": mid, "ordinal": 0, "delta": "好"}),
+        ));
+        assert_eq!(out[0]["type"], "message.part.delta");
+        assert_eq!(out[0]["properties"]["partID"], pid);
+
+        // 工具：input.started 记住名字 → called 带 input → success 带结果
+        let tid = "prt_tool";
+        a.translate(&ev(
+            "session.tool.input.started",
+            json!({"sessionID": sid, "assistantMessageID": mid, "id": tid, "name": "bash"}),
+        ));
+        let out = a.translate(&ev(
+            "session.tool.called",
+            json!({"sessionID": sid, "assistantMessageID": mid, "id": tid, "input": {"command": "echo ok"}}),
+        ));
+        assert_eq!(out[0]["properties"]["part"]["tool"], "bash");
+        assert_eq!(out[0]["properties"]["part"]["state"]["status"], "running");
+
+        let out = a.translate(&ev(
+            "session.tool.success",
+            json!({"sessionID": sid, "assistantMessageID": mid, "id": tid,
+                   "content": [{"type": "text", "text": "ok"}],
+                   "metadata": {"status": "completed"}}),
+        ));
+        assert_eq!(out[0]["properties"]["part"]["state"]["status"], "completed");
+        assert_eq!(
+            out[0]["properties"]["part"]["state"]["input"]["command"],
+            "echo ok"
+        );
+
+        let out = a.translate(&ev("session.execution.succeeded", json!({"sessionID": sid})));
+        assert!(out.iter().any(|e| e["type"] == "session.idle"));
+    }
+
+    #[test]
+    fn maps_user_and_assistant_history() {
+        let data = json!({"data": [
+            {"id": "msg_a", "type": "assistant", "time": {"created": 2},
+             "content": [
+                {"type": "reasoning", "text": "想"},
+                {"type": "text", "text": "答"},
+                {"type": "tool", "id": "prt_1", "name": "bash",
+                 "state": {"status": "completed", "input": {"command": "ls"}}}
+             ]},
+            {"id": "msg_u", "type": "user", "time": {"created": 1}, "text": "你好"},
+            {"id": "msg_idle", "type": "idle", "time": {"created": 3}}
+        ]});
+        let out = map_messages(&data);
+        let arr = out.as_array().unwrap();
+        assert_eq!(arr.len(), 2); // idle 被过滤
+        assert_eq!(arr[0]["info"]["role"], "user");
+        assert_eq!(arr[0]["parts"][0]["text"], "你好");
+        assert_eq!(arr[1]["info"]["role"], "assistant");
+        assert_eq!(arr[1]["parts"][0]["type"], "reasoning");
+        assert_eq!(arr[1]["parts"][1]["type"], "text");
+        assert_eq!(arr[1]["parts"][2]["type"], "tool");
+    }
+
+    /// 真实连接本机 OpenCode 桌面版（需要它正在运行）：
+    /// `cargo test --lib live_v2_roundtrip -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_v2_roundtrip() {
+        let found = discover("/tmp/lq_v2_test", "")
+            .await
+            .expect("未发现本机 opencode");
+        assert_eq!(found.mode, ApiMode::V2);
+        println!("found {} {:?}", found.url, found.mode);
+        let oc = OpenCodeClient::new(found.url.clone(), found.password.clone(), "/tmp/lq_v2_test".into());
+        let sessions = request(&oc, "GET", "/session", None).await.unwrap();
+        assert!(sessions.is_array());
+        println!("sessions={}", sessions.as_array().unwrap().len());
+        let models = models(&oc).await.unwrap();
+        assert!(!models.as_array().unwrap().is_empty());
+        println!("models={}", models.as_array().unwrap().len());
+        let status = request(&oc, "GET", "/session/status", None).await.unwrap();
+        assert!(status.is_object());
+
+        // 完整链路：SSE → 建会话 → 发消息 → 翻译后的事件 → 历史消息
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (u, p) = (found.url.clone(), found.password.clone());
+        tokio::spawn(async move {
+            stream_events(u, p, "/tmp/lq_v2_test".to_string(), tx).await;
+        });
+        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+
+        let s = request(
+            &oc,
+            "POST",
+            "/session",
+            Some(json!({"title": "adapter live test"})),
+        )
+        .await
+        .unwrap();
+        let id = s["id"].as_str().unwrap().to_string();
+        request(
+            &oc,
+            "POST",
+            &format!("/session/{id}/prompt_async"),
+            Some(json!({"parts": [{"type": "text", "text": "Reply with exactly: ok"}]})),
+        )
+        .await
+        .unwrap();
+
+        let mut kinds: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(45);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(tokio::time::Duration::from_secs(5), rx.recv()).await {
+                Ok(Some(v)) => {
+                    let t = v["type"].as_str().unwrap_or("").to_string();
+                    if v["properties"]["sessionID"].as_str() == Some(id.as_str()) {
+                        kinds.insert(t.clone());
+                    }
+                    if t == "session.idle" {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => continue,
+            }
+        }
+        println!("translated events: {:?}", kinds);
+        assert!(kinds.contains("message.created"), "no message.created");
+        assert!(
+            kinds.contains("message.part.delta") || kinds.contains("message.part.updated"),
+            "no part update"
+        );
+        assert!(kinds.contains("session.idle"), "no session.idle");
+
+        let msgs = request(&oc, "GET", &format!("/session/{id}/message?limit=50"), None)
+            .await
+            .unwrap();
+        println!("history messages={}", msgs.as_array().unwrap().len());
+        let _ = oc
+            .http_raw("DELETE", &format!("/api/session/{id}"), None)
+            .await;
+    }
+}

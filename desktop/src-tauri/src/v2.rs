@@ -7,7 +7,16 @@
 use crate::agent::{auth_header, normalize_url, OpenCodeClient, CONFIG_CHANGED};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
 use tokio::sync::mpsc;
+
+/// v2 的 question 走 form 机制；缓存字段，答复时要知道字段 key。
+struct FormCacheEntry {
+    fields: Vec<Value>,
+}
+
+static FORMS: LazyLock<Mutex<HashMap<String, FormCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn http_err(status: u16, path: &str, data: &Value) -> String {
     let reason = data
@@ -155,7 +164,12 @@ pub async fn request(
         ("POST", ["session", sid, "prompt_async"]) => prompt(oc, sid, &body).await,
         ("POST", ["session", sid, "abort"]) => interrupt(oc, sid).await,
         ("POST", ["session", sid, "permissions", pid]) => {
-            permission_reply(oc, sid, pid, &body).await
+            // 手机端把 v2 的 question 也当作权限卡片答复；form id 以 frm_ 开头
+            if pid.starts_with("frm_") {
+                form_reply(oc, sid, pid, &body).await
+            } else {
+                permission_reply(oc, sid, pid, &body).await
+            }
         }
         ("PATCH", ["session", sid]) => rename_session(oc, sid, &body).await,
         _ => Err(format!("不支持的指令（v2 适配层）: {m} {path}")),
@@ -326,6 +340,94 @@ async fn permission_reply(
     }
     if st >= 300 {
         return Err(http_err(st, &p, &data));
+    }
+    Ok(json!(true))
+}
+
+async fn form_fields(oc: &OpenCodeClient, sid: &str, fid: &str) -> Result<Vec<Value>, String> {
+    if let Ok(m) = FORMS.lock() {
+        if let Some(e) = m.get(fid) {
+            return Ok(e.fields.clone());
+        }
+    }
+    let p = format!("/api/session/{sid}/form/{fid}");
+    let (st, data) = oc.http_raw("GET", &p, None).await?;
+    if st >= 300 {
+        return Err(http_err(st, &p, &data));
+    }
+    Ok(data
+        .pointer("/data/fields")
+        .and_then(|f| f.as_array())
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// v2 的 question（form）→ 手机端把它当权限卡片答复：
+/// 文本答案映射到第一个字段；取消则 DELETE 表单。
+async fn form_reply(
+    oc: &OpenCodeClient,
+    sid: &str,
+    fid: &str,
+    body: &Option<Value>,
+) -> Result<Value, String> {
+    let resp = body
+        .as_ref()
+        .and_then(|b| b.get("response"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    if resp == "reject" {
+        let p = format!("/api/session/{sid}/form/{fid}");
+        let (st, data) = oc.http_raw("DELETE", &p, None).await?;
+        if st >= 300 && st != 404 {
+            return Err(http_err(st, &p, &data));
+        }
+        if let Ok(mut m) = FORMS.lock() {
+            m.remove(fid);
+        }
+        return Ok(json!(true));
+    }
+    let fields = form_fields(oc, sid, fid).await?;
+    let field = fields.first().cloned().unwrap_or_else(|| json!({}));
+    let key = field
+        .get("key")
+        .and_then(|k| k.as_str())
+        .unwrap_or("answer");
+    let ftype = field
+        .get("type")
+        .and_then(|t| t.as_str())
+        .unwrap_or("string");
+    // 有固定选项时，把用户输入的 label/值映射到 option.value
+    let mut text = resp.to_string();
+    if let Some(opts) = field.get("options").and_then(|o| o.as_array()) {
+        if let Some(hit) = opts.iter().find(|o| {
+            o.get("label").and_then(|x| x.as_str()) == Some(resp)
+                || o.get("value").and_then(|x| x.as_str()) == Some(resp)
+        }) {
+            if let Some(v) = hit.get("value").and_then(|x| x.as_str()) {
+                text = v.to_string();
+            }
+        }
+    }
+    let value = match ftype {
+        "multiselect" => json!([text]),
+        "boolean" => json!(matches!(text.as_str(), "true" | "yes" | "1" | "是" | "同意")),
+        "number" | "integer" => json!(text.parse::<f64>().unwrap_or(0.0)),
+        _ => json!(text),
+    };
+    let p = format!("/api/session/{sid}/form/{fid}/reply");
+    let (st, data) = oc
+        .http_raw("POST", &p, Some(json!({"answer": {key: value}})))
+        .await?;
+    if st == 404 {
+        return Err(format!(
+            "HTTP 404 /session/{sid}/permissions/{fid} (Permission request not found)"
+        ));
+    }
+    if st >= 300 {
+        return Err(http_err(st, &p, &data));
+    }
+    if let Ok(mut m) = FORMS.lock() {
+        m.remove(fid);
     }
     Ok(json!(true))
 }
@@ -677,24 +779,43 @@ impl EventAdapter {
                 }),
             )],
             "session.idle" => vec![v1("session.idle", json!({"sessionID": sid}))],
-            "permission.asked" => vec![v1(
-                "permission.asked",
-                json!({
-                    "id": d.get("id").cloned().unwrap_or(Value::Null),
-                    "sessionID": sid,
-                    "permission": d.get("action").cloned().unwrap_or(json!("unknown")),
-                    "patterns": d.get("resources").cloned().unwrap_or(json!([])),
-                    "metadata": d.get("metadata").cloned().unwrap_or(json!({})),
-                    "userText": d.get("message").cloned().unwrap_or(Value::Null),
-                }),
-            )],
-            "permission.replied" => vec![v1(
-                "permission.replied",
-                json!({
-                    "id": d.get("id").cloned().unwrap_or(Value::Null),
-                    "sessionID": sid,
-                }),
-            )],
+            "permission.asked" => {
+                let mut p = serde_json::Map::new();
+                p.insert("id".into(), d.get("id").cloned().unwrap_or(Value::Null));
+                p.insert("sessionID".into(), json!(sid));
+                p.insert(
+                    "permission".into(),
+                    d.get("action").cloned().unwrap_or(json!("unknown")),
+                );
+                p.insert(
+                    "patterns".into(),
+                    d.get("resources").cloned().unwrap_or(json!([])),
+                );
+                p.insert(
+                    "userText".into(),
+                    d.get("message").cloned().unwrap_or(Value::Null),
+                );
+                // metadata 为空时不要塞 {}，让手机端回退到 patterns 显示资源
+                if let Some(m) = d.get("metadata") {
+                    let has = m.as_object().map(|o| !o.is_empty()).unwrap_or(false);
+                    if has {
+                        p.insert("metadata".into(), m.clone());
+                    }
+                }
+                vec![v1("permission.asked", Value::Object(p))]
+            }
+            "permission.replied" => {
+                // v2 事件字段是 requestID，不是 id
+                let pid = d
+                    .get("requestID")
+                    .or_else(|| d.get("id"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                vec![v1(
+                    "permission.replied",
+                    json!({"id": pid, "sessionID": sid}),
+                )]
+            }
             "session.inbox.enqueued" => {
                 let inbox = d
                     .get("inboxID")
@@ -732,6 +853,57 @@ impl EventAdapter {
                         }),
                     ),
                 ]
+            }
+            "form.created" => {
+                let form = d.get("form").cloned().unwrap_or(Value::Null);
+                let fid = form.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                let fsid = form
+                    .get("sessionID")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                let title = form.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                let fields = form.get("fields").cloned().unwrap_or(json!([]));
+                if fid.is_empty() {
+                    return Vec::new();
+                }
+                let field_vec = fields.as_array().cloned().unwrap_or_default();
+                if let Ok(mut m) = FORMS.lock() {
+                    m.insert(
+                        fid.to_string(),
+                        FormCacheEntry {
+                            fields: field_vec,
+                        },
+                    );
+                }
+                // 手机端把 question 当权限卡片：permission=question + userText=问题
+                vec![v1(
+                    "permission.asked",
+                    json!({
+                        "id": fid,
+                        "sessionID": fsid,
+                        "permission": "question",
+                        "userText": title,
+                        "metadata": {"question": title, "fields": fields.clone()},
+                        "patterns": fields,
+                    }),
+                )]
+            }
+            "form.replied" | "form.cancelled" => {
+                let fid = d.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                let fsid = d
+                    .get("sessionID")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                if fid.is_empty() {
+                    return Vec::new();
+                }
+                if let Ok(mut m) = FORMS.lock() {
+                    m.remove(fid);
+                }
+                vec![v1(
+                    "permission.replied",
+                    json!({"id": fid, "sessionID": fsid}),
+                )]
             }
             _ => Vec::new(),
         }
@@ -879,6 +1051,57 @@ mod tests {
         assert_eq!(arr[1]["parts"][2]["type"], "tool");
     }
 
+    #[test]
+    fn translates_permission_events() {
+        let mut a = EventAdapter::new();
+        let out = a.translate(&ev(
+            "permission.asked",
+            json!({
+                "id": "per_1", "sessionID": "ses_1", "action": "external_directory",
+                "resources": ["/tmp/x/*"], "save": ["/tmp/x/*"],
+                "source": {"type": "tool", "messageID": "msg_1", "id": "call_1"}
+            }),
+        ));
+        assert_eq!(out[0]["type"], "permission.asked");
+        assert_eq!(out[0]["properties"]["permission"], "external_directory");
+        assert_eq!(out[0]["properties"]["patterns"][0], "/tmp/x/*");
+        // metadata 为空时省略，手机端会回退显示 patterns
+        assert!(out[0]["properties"].get("metadata").is_none());
+
+        let out = a.translate(&ev(
+            "permission.replied",
+            json!({"sessionID": "ses_1", "requestID": "per_1", "reply": "once"}),
+        ));
+        assert_eq!(out[0]["type"], "permission.replied");
+        assert_eq!(out[0]["properties"]["id"], "per_1");
+    }
+
+    #[test]
+    fn translates_form_to_question() {
+        let mut a = EventAdapter::new();
+        let out = a.translate(&ev(
+            "form.created",
+            json!({"form": {
+                "id": "frm_1", "sessionID": "ses_1", "title": "选颜色",
+                "fields": [{"key": "color", "type": "string", "title": "颜色"}]
+            }}),
+        ));
+        assert_eq!(out[0]["type"], "permission.asked");
+        assert_eq!(out[0]["properties"]["permission"], "question");
+        assert_eq!(out[0]["properties"]["userText"], "选颜色");
+        assert_eq!(out[0]["properties"]["id"], "frm_1");
+        assert_eq!(
+            out[0]["properties"]["metadata"]["fields"][0]["key"],
+            "color"
+        );
+
+        let out = a.translate(&ev(
+            "form.replied",
+            json!({"id": "frm_1", "sessionID": "ses_1", "answer": {"color": "蓝"}}),
+        ));
+        assert_eq!(out[0]["type"], "permission.replied");
+    }
+
     /// 真实连接本机 OpenCode 桌面版（需要它正在运行）：
     /// `cargo test --lib live_v2_roundtrip -- --ignored --nocapture`
     #[tokio::test]
@@ -954,6 +1177,36 @@ mod tests {
             .await
             .unwrap();
         println!("history messages={}", msgs.as_array().unwrap().len());
+
+        // form（question）：创建 → 通过手机端的 permissions 路径答复 → 状态 answered
+        let (_, created) = oc
+            .http_raw(
+                "POST",
+                &format!("/api/session/{id}/form"),
+                Some(json!({
+                    "title": "测试提问",
+                    "fields": [{"key": "ans", "type": "string", "title": "答案"}]
+                })),
+            )
+            .await
+            .unwrap();
+        let fid = created["data"]["id"].as_str().unwrap().to_string();
+        request(
+            &oc,
+            "POST",
+            &format!("/session/{id}/permissions/{fid}"),
+            Some(json!({"response": "蓝色"})),
+        )
+        .await
+        .unwrap();
+        let (_, detail) = oc
+            .http_raw("GET", &format!("/api/session/{id}/form/{fid}"), None)
+            .await
+            .unwrap();
+        let state = detail.pointer("/data/state/status").and_then(|x| x.as_str());
+        println!("form state={state:?}");
+        assert_eq!(state, Some("answered"));
+
         let _ = oc
             .http_raw("DELETE", &format!("/api/session/{id}"), None)
             .await;

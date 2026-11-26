@@ -31,7 +31,9 @@ services:
       RELAY_PUBLIC_BASE: ${RELAY_PUBLIC_BASE:-https://relay.zhileai.net}
       # 套餐授权回调密钥（支付平台 webhook 对接用）
       RELAY_PLAN_SECRET: ${RELAY_PLAN_SECRET:-}
-      # 虎皮椒微信支付（订阅：首月 ¥4.9 / 续费 ¥19.9）
+      # 虎皮椒微信支付（订阅价格；测试期可在 .env 配置 RELAY_SUB_FIRST_FEE=0.1 RELAY_SUB_RENEW_FEE=0.1）
+      RELAY_SUB_FIRST_FEE: ${RELAY_SUB_FIRST_FEE:-4.9}
+      RELAY_SUB_RENEW_FEE: ${RELAY_SUB_RENEW_FEE:-19.9}
       RELAY_HUPIJIAO_APPID: ${RELAY_HUPIJIAO_APPID:-}
       RELAY_HUPIJIAO_APPSECRET: ${RELAY_HUPIJIAO_APPSECRET:-}
       RELAY_HUPIJIAO_API_URL: ${RELAY_HUPIJIAO_API_URL:-https://api.xunhupay.com/payment/do.html}

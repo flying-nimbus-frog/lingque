@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-sub"
+description = "Enables the open_sub command without any pre-configured scope."
+commands.allow = ["open_sub"]
+
+[[permission]]
+identifier = "deny-open-sub"
+description = "Denies the open_sub command without any pre-configured scope."
+commands.deny = ["open_sub"]

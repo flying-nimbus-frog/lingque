@@ -216,7 +216,7 @@ def _require_user(authorization: str | None) -> dict:
 
 
 def _is_subscribed(user: dict) -> bool:
-    """订阅有效 = 到期时间晚于当前时间（首月 4.9 / 续费 19.9 均为同一授权）。"""
+    """订阅有效 = 到期时间晚于当前时间（价格由 env RELAY_SUB_* 配置，见 subscription.py）。"""
     return user["plan_expires"] > int(time.time() * 1000)
 
 

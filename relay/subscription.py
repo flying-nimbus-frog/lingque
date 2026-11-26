@@ -27,8 +27,9 @@ router = APIRouter()
 log = logging.getLogger("relay.pay")
 
 # ---------- 资费 ----------
-SUB_FIRST_FEE = 4.9          # 首月特惠
-SUB_RENEW_FEE = 19.9         # 续费
+# 测试/促销可通过环境变量覆盖（如 RELAY_SUB_FIRST_FEE=0.1 RELAY_SUB_RENEW_FEE=0.1）
+SUB_FIRST_FEE = float(os.environ.get("RELAY_SUB_FIRST_FEE", "4.9"))   # 首月特惠
+SUB_RENEW_FEE = float(os.environ.get("RELAY_SUB_RENEW_FEE", "19.9"))  # 续费
 SUB_DAYS = 30                # 每笔订阅时长
 PAY_QR_TTL_SECONDS = 30 * 60  # 二维码有效期（超时未支付视为过期）
 STATUS_PAID = "OD"           # 虎皮椒回调：已支付
@@ -128,7 +129,7 @@ def create_sub_order(
         db.mark_pay_order_status(order_id, "closed")
         raise HTTPException(502, "虎皮椒未返回支付二维码。")
     log.info("pay order created: %s user=%s fee=%s first=%s", order_id, user["id"], fee, is_first)
-    return {"ok": True, "orderId": order_id, "fee": fee, "urlQrcode": url_qrcode}
+    return {"ok": True, "orderId": order_id, "fee": fee, "urlQrcode": url_qrcode, "isFirst": bool(is_first)}
 
 
 # ---------- 回调（虎皮椒 POST 表单） ----------
@@ -238,4 +239,5 @@ def subscription_status(authorization: str | None = Header(default=None)) -> dic
         "planExpires": user["plan_expires"],
         "isFirst": not user.get("paid_once"),
         "nextFee": _next_fee(user),
+        "renewFee": SUB_RENEW_FEE,
     }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-subscription-order"
+description = "Enables the subscription_order command without any pre-configured scope."
+commands.allow = ["subscription_order"]
+
+[[permission]]
+identifier = "deny-subscription-order"
+description = "Denies the subscription_order command without any pre-configured scope."
+commands.deny = ["subscription_order"]

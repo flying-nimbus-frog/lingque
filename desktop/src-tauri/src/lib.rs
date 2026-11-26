@@ -224,6 +224,27 @@ async fn opencode_connect(
     }
 }
 
+/// 自动发现本机正在运行的 opencode（含官方 OpenCode 桌面版），保存并连接。
+#[tauri::command]
+async fn opencode_discover(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let password = state.store.get().opencode_password;
+    let found = agent::discover(&password).await.ok_or_else(|| {
+        "未发现本机 opencode 服务：请确认已运行 `opencode serve` 或已打开 OpenCode 桌面版".to_string()
+    })?;
+    state.store.update(|cfg| cfg.opencode_url = found.clone());
+    {
+        let mut oc = state.opencode.lock().await;
+        oc.configure(found.clone(), password);
+        oc.set_running(true);
+    }
+    lq_log!("[lingque] 自动发现本机 opencode: {found}");
+    engine::emit_status(&app, &state.store, &state.opencode).await;
+    Ok(json!({"url": found, "connected": true}))
+}
+
 #[tauri::command]
 async fn device_unbind(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     // 尽力删除中继侧设备记录释放额度；失败（设备在线/不存在）不阻塞退出
@@ -407,9 +428,31 @@ pub fn run() {
             let opencode_h = Arc::clone(&opencode);
             tauri::async_runtime::spawn(async move {
                 let mut last: Option<bool> = None;
+                let mut misses = 0u32;
                 loop {
                     let s = store_h.get();
-                    let ok = agent::health(&s.opencode_url, &s.opencode_password).await;
+                    let mut ok = agent::health(&s.opencode_url, &s.opencode_password).await;
+                    // 配的是本机地址却连不上时，每 15 秒尝试自动发现一次
+                    // （OpenCode 桌面版的内部服务端口每次启动都可能变化）
+                    if !ok && agent::is_loopback(&s.opencode_url) {
+                        misses += 1;
+                        if misses >= 5 {
+                            misses = 0;
+                            if let Some(found) = agent::discover(&s.opencode_password).await {
+                                if found != s.opencode_url {
+                                    lq_log!("[lingque] 自动发现本机 opencode: {found}");
+                                    store_h.update(|cfg| cfg.opencode_url = found.clone());
+                                    opencode_h
+                                        .lock()
+                                        .await
+                                        .configure(found.clone(), s.opencode_password.clone());
+                                }
+                                ok = true;
+                            }
+                        }
+                    } else if ok {
+                        misses = 0;
+                    }
                     opencode_h.lock().await.set_running(ok);
                     if last != Some(ok) {
                         last = Some(ok);
@@ -441,6 +484,7 @@ pub fn run() {
             subscription_order,
             subscription_poll,
             opencode_connect,
+            opencode_discover,
             agent_detect,
             agent_model_save,
             agent_start,

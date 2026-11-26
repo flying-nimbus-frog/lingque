@@ -27,6 +27,7 @@
     "allow-subscription-poll",
     "allow-open-sub",
     "allow-opencode-connect",
+    "allow-opencode-discover",
     "allow-engine-status"
   ]
 }

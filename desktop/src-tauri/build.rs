@@ -13,6 +13,7 @@ fn main() {
                 "subscription_order",
                 "subscription_poll",
                 "opencode_connect",
+                "opencode_discover",
                 "agent_detect",
                 "agent_model_save",
                 "agent_start",

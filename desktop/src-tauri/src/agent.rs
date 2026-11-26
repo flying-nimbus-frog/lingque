@@ -59,6 +59,57 @@ pub async fn health(url: &str, password: &str) -> bool {
     false
 }
 
+/// 是否本机地址（自动发现只对本机生效，避免覆盖用户手动配置的远程服务）
+pub fn is_loopback(url: &str) -> bool {
+    let u = normalize_url(url);
+    u.starts_with("http://127.0.0.1")
+        || u.starts_with("http://localhost")
+        || u.starts_with("http://[::1]")
+}
+
+/// 本机候选服务地址：优先常用固定端口，其次从监听进程中找出 opencode。
+/// 官方 OpenCode 桌面版内部的 `opencode-cli serve --service` 使用随机端口，
+/// 只能通过进程名 + 监听端口反查。
+pub fn candidate_urls() -> Vec<String> {
+    let mut urls = vec![default_url(), "http://127.0.0.1:4097".to_string()];
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(out) = std::process::Command::new("lsof")
+            .args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut comm = String::new();
+            for line in text.lines() {
+                if let Some(c) = line.strip_prefix('c') {
+                    comm = c.to_lowercase();
+                } else if let Some(n) = line.strip_prefix('n') {
+                    if !comm.contains("opencode") {
+                        continue;
+                    }
+                    if let Some(port) = n.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) {
+                        let u = format!("http://127.0.0.1:{port}");
+                        if !urls.contains(&u) {
+                            urls.push(u);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    urls
+}
+
+/// 自动发现本机正在运行的 opencode HTTP 服务（灵雀只连接，不启动）
+pub async fn discover(password: &str) -> Option<String> {
+    for url in candidate_urls() {
+        if health(&url, password).await {
+            return Some(url);
+        }
+    }
+    None
+}
+
 pub struct OpenCodeClient {
     pub url: String,
     pub password: String,

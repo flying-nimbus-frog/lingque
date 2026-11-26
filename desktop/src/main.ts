@@ -157,6 +157,31 @@ function renderSub() {
 }
 
 // ---------- opencode 连接（外部服务，灵雀不代启） ----------
+
+/** 把发现的地址回填到输入框并同步状态 */
+function applyDiscoveredUrl(url: string) {
+  ($("in-oc-url") as HTMLInputElement).value = url;
+  $("oc-msg").textContent = `✅ 已发现并连接 ${url}`;
+  st = { ...st, agentRunning: true };
+  refreshStatus();
+}
+
+$("btn-oc-discover").onclick = async () => {
+  const btn = $("btn-oc-discover") as HTMLButtonElement;
+  btn.disabled = true;
+  $("oc-msg").textContent = "正在扫描本机 opencode…";
+  try {
+    const r = (await invoke("opencode_discover")) as { url: string };
+    applyDiscoveredUrl(r.url);
+  } catch (e) {
+    $("oc-msg").textContent = `❌ ${e}`;
+    st = { ...st, agentRunning: false };
+    refreshStatus();
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 $("btn-oc-connect").onclick = async () => {
   const url = ($("in-oc-url") as HTMLInputElement).value;
   const password = ($("in-oc-pass") as HTMLInputElement).value;

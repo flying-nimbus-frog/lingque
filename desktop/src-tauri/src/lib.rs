@@ -212,11 +212,16 @@ async fn opencode_connect(
         let mut oc = state.opencode.lock().await;
         oc.configure(url.clone(), password.clone());
     }
-    let ok = agent::health(&url, &password).await;
-    state.opencode.lock().await.set_running(ok);
+    let healthy = agent::health(&url, &password).await;
+    // 健康可达还不够：手机端走旧版 /session 协议，v2-only 服务（如 OpenCode 桌面版内置服务）
+    // 会返回 405，这里提前识别并给出明确提示。
+    let compatible = healthy && agent::legacy_compatible(&url, &password).await;
+    state.opencode.lock().await.set_running(compatible);
     engine::emit_status(&app, &state.store, &state.opencode).await;
-    if ok {
+    if compatible {
         Ok(json!({"connected": true, "url": url}))
+    } else if healthy {
+        Err("这个地址是 OpenCode 桌面版内置的 v2 服务，不支持手机端协议（会报 405）。请另开终端运行 `opencode serve --port 4096`（CLI 版）后再连接。".into())
     } else {
         Err(format!(
             "连接失败：{url} 无响应。请先在电脑上运行 `opencode serve --port 4096`（或你自定的端口），再检查地址/密码"
@@ -429,16 +434,32 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let mut last: Option<bool> = None;
                 let mut misses = 0u32;
+                // 启动时若已配置的服务可达但不支持手机端协议（如 OpenCode 桌面版 v2 服务），
+                // 记录为不可用并立即转入自动发现，避免手机端报 405。
+                let (mut need_discover, bad_url) = {
+                    let s = store_h.get();
+                    let incompatible = agent::is_loopback(&s.opencode_url)
+                        && agent::health(&s.opencode_url, &s.opencode_password).await
+                        && !agent::legacy_compatible(&s.opencode_url, &s.opencode_password).await;
+                    if incompatible {
+                        lq_log!("[lingque] 当前 opencode 不兼容手机端协议（405），尝试自动发现兼容实例…");
+                        (true, Some(s.opencode_url.clone()))
+                    } else {
+                        (false, None)
+                    }
+                };
                 loop {
                     let s = store_h.get();
                     let mut ok = agent::health(&s.opencode_url, &s.opencode_password).await;
-                    // 配的是本机地址却连不上时，每 15 秒尝试自动发现一次
-                    // （OpenCode 桌面版的内部服务端口每次启动都可能变化）
-                    if !ok && agent::is_loopback(&s.opencode_url) {
-                        misses += 1;
-                        if misses >= 5 {
-                            misses = 0;
-                            if let Some(found) = agent::discover(&s.opencode_password).await {
+                    if bad_url.as_deref() == Some(s.opencode_url.as_str()) {
+                        ok = false;
+                    }
+                    misses = if ok { 0 } else { misses + 1 };
+                    if agent::is_loopback(&s.opencode_url) && (need_discover || misses >= 5) {
+                        need_discover = false;
+                        misses = 0;
+                        match agent::discover(&s.opencode_password).await {
+                            Some(found) => {
                                 if found != s.opencode_url {
                                     lq_log!("[lingque] 自动发现本机 opencode: {found}");
                                     store_h.update(|cfg| cfg.opencode_url = found.clone());
@@ -449,9 +470,8 @@ pub fn run() {
                                 }
                                 ok = true;
                             }
+                            None => ok = false,
                         }
-                    } else if ok {
-                        misses = 0;
                     }
                     opencode_h.lock().await.set_running(ok);
                     if last != Some(ok) {

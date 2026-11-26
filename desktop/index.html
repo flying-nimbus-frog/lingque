@@ -62,8 +62,9 @@
         <div class="card">
           <div class="card-title">opencode 连接</div>
           <p class="dim oc-hint">
-            灵雀不内置、不启动 opencode。可点「自动发现」连接本机正在运行的 opencode
-            （含 OpenCode 桌面版），也可手动填写地址（如 <code>http://127.0.0.1:4096</code>）。
+            灵雀不内置、不启动 opencode。可点「自动发现」，或先运行
+            <code>opencode serve --port 4096</code> 再填写地址。
+            注意：OpenCode 桌面版内置服务是 v2 接口，不支持手机端协议。
           </p>
           <div class="field">
             <label>服务地址</label>

@@ -202,3 +202,22 @@ curl -X POST https://你的域名/api/push/register -H "Authorization: Bearer <j
 docker logs ocrelay --tail 60 2>&1 | grep apns
 #   推送成功: [apns] 推送成功
 #   BadDeviceToken: 环境不匹配或 token 过期
+
+## 语音输入（千问实时语音转写，仅 ASR）
+
+中继提供 `WS /ws/voice/asr?token=<JWT>`，把手机端 PCM 16kHz/16bit/单声道音频流转发给千问实时语音识别，只做转写、不做推理，API Key 不下发到客户端。
+
+在 `relay/.env`（或部署环境变量）配置：
+
+```bash
+QWEN_API_KEY=你的千问 API Key          # 也兼容 qwen_api_key / DASHSCOPE_API_KEY
+QWEN_ASR_MODEL=qwen3-asr-flash-realtime
+# 可选：
+# QWEN_ASR_WS_URL=wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=xxx
+# QWEN_ASR_LANGUAGE=zh
+# QWEN_ASR_VAD_SILENCE_MS=600
+# VOICE_MAX_SECONDS=60
+# VOICE_STOP_TIMEOUT=10
+```
+
+限制：单用户同时只允许 1 路识别；单次最长 60 秒；默认 10 秒内未收到最终结果会超时结束；音频不落盘。

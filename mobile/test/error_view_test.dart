@@ -6,7 +6,8 @@ import 'package:lingque/main.dart';
 /// 验证：运行时设置 ErrorWidget.builder 后，build 抛异常时渲染 AppErrorView
 /// 而非默认灰色 ErrorWidget。
 void main() {
-  testWidgets('ErrorWidget.builder shows AppErrorView instead of grey', (tester) async {
+  testWidgets('ErrorWidget.builder shows AppErrorView instead of grey',
+      (tester) async {
     final original = ErrorWidget.builder;
     ErrorWidget.builder = (details) => AppErrorView(details: details);
 

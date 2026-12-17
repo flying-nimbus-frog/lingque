@@ -121,9 +121,7 @@ List<TurnMergeItem?> mergeTurnAssistantTexts(List<TurnMergeItem> items) {
 
     step
       ..clear()
-      ..addAll(m.parts
-          .where((p) => p.type == 'text')
-          .map((p) => p.text ?? ''));
+      ..addAll(m.parts.where((p) => p.type == 'text').map((p) => p.text ?? ''));
     flush();
 
     var last = m;
@@ -135,9 +133,8 @@ List<TurnMergeItem?> mergeTurnAssistantTexts(List<TurnMergeItem> items) {
       if (nx.parts.any((p) => p.type == 'text' && (p.text ?? '').isNotEmpty)) {
         step
           ..clear()
-          ..addAll(nx.parts
-              .where((p) => p.type == 'text')
-              .map((p) => p.text ?? ''));
+          ..addAll(
+              nx.parts.where((p) => p.type == 'text').map((p) => p.text ?? ''));
         flush();
         last = nx;
       }
@@ -198,22 +195,21 @@ class TurnSummaryRow extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: const Color(0xFFEAF2FF),
+                color: const Color(0xFF16213D),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFB6D4FF)),
+                border: Border.all(color: const Color(0xFF2A3B66)),
               ),
               child: Text(label,
                   style: const TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
-                      color: Color(0xFF1F6FEB))),
+                      color: Color(0xFF4F7CFF))),
             ),
           ),
           if (trailingText != null) ...[
             const Spacer(),
             Text(trailingText!,
-                style:
-                    const TextStyle(fontSize: 10, color: Color(0xFF8C959F))),
+                style: const TextStyle(fontSize: 10, color: Color(0xFF6B7385))),
           ],
         ],
       ),
@@ -327,7 +323,9 @@ class _TerminalLogBoxState extends State<TerminalLogBox>
       final tail =
           t.toolStatus == 'completed' ? ' ✓' : ' ${_statusMark(t.toolStatus)}';
       out.add(_LogLine._tool(
-          short.isEmpty ? '$name$tail' : '$name ${short.substring(0, short.length > 46 ? 46 : short.length)}$tail',
+          short.isEmpty
+              ? '$name$tail'
+              : '$name ${short.substring(0, short.length > 46 ? 46 : short.length)}$tail',
           t.toolStatus));
     }
     if (out.isEmpty) return;
@@ -353,9 +351,8 @@ class _TerminalLogBoxState extends State<TerminalLogBox>
   @override
   Widget build(BuildContext context) {
     final showMore = _lines.length > _maxVisible;
-    final lines = showMore
-        ? _lines.sublist(_lines.length - _maxVisible)
-        : _lines;
+    final lines =
+        showMore ? _lines.sublist(_lines.length - _maxVisible) : _lines;
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 4),
       child: InkWell(
@@ -389,10 +386,8 @@ class _TerminalLogBoxState extends State<TerminalLogBox>
                         margin: const EdgeInsets.only(top: 2, right: 5),
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: Color.lerp(
-                              const Color(0xFF37D67A),
-                              const Color(0x0037D67A),
-                              _blink.value),
+                          color: Color.lerp(const Color(0xFF37D67A),
+                              const Color(0x0037D67A), _blink.value),
                         ),
                       ),
                     ),
@@ -490,9 +485,9 @@ Future<void> showTurnSummarySheet(BuildContext context, TurnSummary s) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: Colors.white,
+    backgroundColor: const Color(0xFF15171E),
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
     builder: (ctx) => ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
@@ -510,12 +505,12 @@ Future<void> showTurnSummarySheet(BuildContext context, TurnSummary s) {
                         style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFF1F2328))),
+                            color: Color(0xFFE9ECF3))),
                   ),
                   IconButton(
                     tooltip: '关闭',
                     icon: const Icon(Icons.close,
-                        size: 20, color: Color(0xFF57606A)),
+                        size: 20, color: Color(0xFF8790A4)),
                     onPressed: () => Navigator.pop(ctx),
                   ),
                 ],
@@ -533,13 +528,13 @@ Future<void> showTurnSummarySheet(BuildContext context, TurnSummary s) {
                             style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
-                                color: Color(0xFF57606A))),
+                                color: Color(0xFF8790A4))),
                         const SizedBox(height: 6),
                         SelectableText(s.reasoning.trim(),
                             style: const TextStyle(
                                 fontSize: 13,
                                 height: 1.6,
-                                color: Color(0xFF57606A))),
+                                color: Color(0xFF8790A4))),
                       ],
                       if (s.hasTools) ...[
                         const SizedBox(height: 12),
@@ -547,7 +542,7 @@ Future<void> showTurnSummarySheet(BuildContext context, TurnSummary s) {
                             style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
-                                color: Color(0xFF57606A))),
+                                color: Color(0xFF8790A4))),
                         const SizedBox(height: 4),
                         for (final t in s.tools) ToolCard(part: t),
                       ],

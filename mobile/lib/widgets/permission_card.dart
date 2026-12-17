@@ -3,18 +3,23 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../api/protocol.dart';
+import '../theme/lingque_theme.dart';
+import 'prompt_result.dart';
 
-/// 权限/补充信息悬浮面板：键盘上方展示，可滚动，支持文本输入
+/// 权限确认（嵌入底部抽屉）：总是允许 / 允许一次 / 拒绝 / 稍后。
+/// 表单类问题由 QuestionCard 处理，不再混用本组件。
 class PermissionCard extends StatefulWidget {
   final PermissionAsk permission;
-  final double keyboardInset;
-  final void Function(String response) onRespond;
+  final String? progressLabel;
+  final Future<PromptResult> Function(String response) onRespond;
+  final VoidCallback onLater;
 
   const PermissionCard({
     super.key,
     required this.permission,
-    required this.keyboardInset,
+    this.progressLabel,
     required this.onRespond,
+    required this.onLater,
   });
 
   @override
@@ -22,18 +27,8 @@ class PermissionCard extends StatefulWidget {
 }
 
 class _PermissionCardState extends State<PermissionCard> {
-  final _answer = TextEditingController();
-
-  @override
-  void dispose() {
-    _answer.dispose();
-    super.dispose();
-  }
-
-  /// 判断是否为"补充信息"类型（question 工具 / 有 userText 的请求）
-  bool get _isQuestion =>
-      widget.permission.tool == 'question' ||
-      (widget.permission.userText?.isNotEmpty ?? false);
+  bool _busy = false;
+  String? _error;
 
   String get _inputText {
     final input = widget.permission.input;
@@ -42,178 +37,257 @@ class _PermissionCardState extends State<PermissionCard> {
     return const JsonEncoder.withIndent('  ').convert(input);
   }
 
+  Future<void> _respond(String response) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final res = await widget.onRespond(response);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = res.close ? null : res.error;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final permission = widget.permission;
+    final isQuestionGate = permission.tool == 'question';
     final input = _inputText;
-    return Positioned.fill(
-      child: GestureDetector(
-        onTap: () {},
-        child: Container(
-          color: Colors.black38,
-          alignment: Alignment.center,
-          child: Padding(
-            // 键盘避让：面板整体在输入法上方
-            padding: EdgeInsets.only(
-                bottom: widget.keyboardInset, top: 48, left: 16, right: 16),
-            child: Container(
-              width: double.infinity,
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(context).size.height * 0.55,
-              ),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: const [
-                  BoxShadow(
-                      color: Colors.black26, blurRadius: 20, offset: Offset(0, 6)),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 8, 0),
-                    child: Row(
-                      children: [
-                        Text(_isQuestion ? '📝 需要补充信息' : '⚠️ 需要你的授权',
-                            style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF1F2328))),
-                        const Spacer(),
-                        IconButton(
-                          onPressed: () => widget.onRespond('reject'),
-                          icon: const Icon(Icons.close,
-                              color: Color(0xFF57606A)),
-                        ),
-                      ],
-                    ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 14, 4),
+          child: Row(
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: isQuestionGate ? LqColors.infoBg : LqColors.warningBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isQuestionGate
+                        ? const Color(0xFF2A3B66)
+                        : const Color(0xFF453518),
                   ),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (widget.permission.userText?.isNotEmpty ?? false)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Text(widget.permission.userText!,
-                                  style: const TextStyle(
-                                      fontSize: 14,
-                                      height: 1.5,
-                                      color: Color(0xFF1F2328))),
-                            ),
-                          if (widget.permission.tool != 'question')
-                            Text(widget.permission.tool,
-                                style: const TextStyle(
-                                    fontSize: 13, color: Color(0xFF57606A))),
-                          if (input.isNotEmpty)
-                            Container(
-                              margin: const EdgeInsets.only(top: 8),
-                              padding: const EdgeInsets.all(10),
-                              constraints: const BoxConstraints(maxHeight: 200),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF6F8FA),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: SingleChildScrollView(
-                                child: Text(input,
-                                    style: const TextStyle(
-                                        fontSize: 12,
-                                        fontFamily: 'monospace',
-                                        color: Color(0xFF24292F))),
-                              ),
-                            ),
-                          if (_isQuestion) ...[
-                            const SizedBox(height: 12),
-                            TextField(
-                              controller: _answer,
-                              autofocus: true,
-                              minLines: 1,
-                              maxLines: 4,
-                              decoration: const InputDecoration(
-                                hintText: '输入补充信息…',
-                                border: OutlineInputBorder(),
-                                contentPadding: EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 10),
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 12),
-                        ],
+                ),
+                child: Icon(
+                  isQuestionGate
+                      ? Icons.help_outline_rounded
+                      : Icons.shield_outlined,
+                  size: 18,
+                  color: isQuestionGate ? LqColors.accent : LqColors.warning,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  isQuestionGate ? '允许 OpenCode 向你提问？' : '需要你的授权',
+                  style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: LqColors.fg),
+                ),
+              ),
+              if (widget.progressLabel != null)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: LqColors.warningBg,
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: const Color(0xFF453518)),
+                  ),
+                  child: Text(widget.progressLabel!,
+                      style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: LqColors.warning)),
+                ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (permission.userText?.isNotEmpty ?? false)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(permission.userText!,
+                        style: const TextStyle(
+                            fontSize: 14, height: 1.5, color: LqColors.fg)),
+                  ),
+                if (isQuestionGate)
+                  const Text(
+                    '这是提问前的权限确认。允许后会弹出具体的问题卡片（选项 / 填写框）。',
+                    style: TextStyle(
+                        fontSize: 13, height: 1.6, color: LqColors.dim),
+                  )
+                else ...[
+                  Text(permission.tool,
+                      style:
+                          const TextStyle(fontSize: 13, color: LqColors.dim)),
+                  if (input.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.all(10),
+                      constraints: const BoxConstraints(maxHeight: 180),
+                      decoration: BoxDecoration(
+                        color: LqColors.surfaceAlt,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: LqColors.line),
+                      ),
+                      child: SingleChildScrollView(
+                        child: Text(input,
+                            style: const TextStyle(
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                                color: LqColors.fg)),
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    child: _isQuestion
-                        ? Row(
-                            children: [
-                              Expanded(
-                                child: ElevatedButton(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF1F6FEB),
-                                    foregroundColor: Colors.white,
-                                    padding:
-                                        const EdgeInsets.symmetric(vertical: 13),
-                                  ),
-                                  onPressed: () => widget
-                                      .onRespond(_answer.text.trim()),
-                                  child: const Text('提交',
-                                      style: TextStyle(
-                                          fontWeight: FontWeight.w700)),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              OutlinedButton(
-                                onPressed: () => widget.onRespond('reject'),
-                                child: const Text('取消'),
-                              ),
-                            ],
-                          )
-                        : Column(
-                            children: [
-                              _Btn('总是允许', const Color(0xFF2DA44E),
-                                  () => widget.onRespond('always')),
-                              const SizedBox(height: 8),
-                              _Btn('允许一次', const Color(0xFF1F6FEB),
-                                  () => widget.onRespond('once')),
-                              const SizedBox(height: 8),
-                              _Btn('拒绝', const Color(0xFFCF222E),
-                                  () => widget.onRespond('reject')),
-                            ],
-                          ),
-                  ),
                 ],
-              ),
+              ],
             ),
           ),
         ),
-      ),
+        if (_error != null)
+          Container(
+            margin: const EdgeInsets.fromLTRB(18, 4, 18, 0),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: LqColors.dangerBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF4A2724)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.error_outline,
+                    size: 16, color: LqColors.danger),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(_error!,
+                      style: const TextStyle(
+                          fontSize: 12, color: LqColors.danger)),
+                ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  _ActionButton(
+                      label: '稍后', onTap: _busy ? null : widget.onLater),
+                  const SizedBox(width: 6),
+                  _ActionButton(
+                    label: '拒绝',
+                    color: LqColors.danger,
+                    onTap: _busy ? null : () => _respond('reject'),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _PrimaryButton(
+                      label: isQuestionGate ? '允许并继续' : '允许一次',
+                      busy: _busy,
+                      onTap: () => _respond('once'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                height: 40,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: LqColors.success,
+                    side: const BorderSide(color: LqColors.line),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: _busy ? null : () => _respond('always'),
+                  child: const Text('总是允许',
+                      style:
+                          TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
 
-class _Btn extends StatelessWidget {
+class _ActionButton extends StatelessWidget {
   final String label;
-  final Color color;
-  final VoidCallback onTap;
-  const _Btn(this.label, this.color, this.onTap);
+  final Color? color;
+  final VoidCallback? onTap;
+  const _ActionButton({required this.label, this.color, this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: color,
-          foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(vertical: 13),
+    return OutlinedButton(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: color ?? LqColors.dim,
+        side: const BorderSide(color: LqColors.line),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        minimumSize: const Size(0, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      onPressed: onTap,
+      child: Text(label, style: const TextStyle(fontSize: 13)),
+    );
+  }
+}
+
+class _PrimaryButton extends StatelessWidget {
+  final String label;
+  final bool busy;
+  final VoidCallback? onTap;
+  const _PrimaryButton({
+    required this.label,
+    required this.busy,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: busy ? null : onTap,
+      child: Container(
+        height: 44,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          gradient: busy ? null : LqColors.brandGradient,
+          color: busy ? const Color(0xFF3A4054) : null,
+          borderRadius: BorderRadius.circular(12),
         ),
-        onPressed: onTap,
-        child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
+        child: busy
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: Colors.white),
+              )
+            : Text(
+                label,
+                style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white),
+              ),
       ),
     );
   }

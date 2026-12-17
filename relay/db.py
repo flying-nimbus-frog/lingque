@@ -60,6 +60,15 @@ def init_db() -> None:
                 created_at INTEGER NOT NULL,
                 paid_at INTEGER
             );
+            CREATE TABLE IF NOT EXISTS attachments (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                name TEXT NOT NULL,
+                mime TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
             """
         )
         # 旧库迁移：补充 email_verified / session_version（老用户视为已验证）
@@ -315,8 +324,55 @@ def delete_user(user_id: str) -> None:
     with _conn() as conn:
         conn.execute("DELETE FROM devices WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM push_tokens WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM attachments WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
         conn.commit()
+
+# ---------- 附件 ----------
+
+def create_attachment(att_id: str, user_id: str, name: str, mime: str, size: int, sha256: str) -> dict:
+    now = int(time.time() * 1000)
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO attachments (id, user_id, name, mime, size, sha256, created_at) VALUES (?,?,?,?,?,?,?)",
+            (att_id, user_id, name, mime, size, sha256, now),
+        )
+        conn.commit()
+    return {
+        "id": att_id,
+        "user_id": user_id,
+        "name": name,
+        "mime": mime,
+        "size": size,
+        "sha256": sha256,
+        "created_at": now,
+    }
+
+
+def get_attachment(att_id: str) -> dict | None:
+    with _conn() as conn:
+        row = conn.execute("SELECT * FROM attachments WHERE id=?", (att_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def delete_attachment(att_id: str, user_id: str | None = None) -> bool:
+    with _conn() as conn:
+        if user_id:
+            cur = conn.execute(
+                "DELETE FROM attachments WHERE id=? AND user_id=?", (att_id, user_id)
+            )
+        else:
+            cur = conn.execute("DELETE FROM attachments WHERE id=?", (att_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def expired_attachments(before_ms: int) -> list[dict]:
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM attachments WHERE created_at < ?", (before_ms,)
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 # ---------- 支付订单 ----------

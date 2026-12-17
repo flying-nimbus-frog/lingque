@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../api/protocol.dart';
 import '../api/relay.dart';
+import '../widgets/app_states.dart';
 
 /// 设备 Tab：配对 / 在线状态 / 解绑（微信式底部导航第二页）
 class DevicesScreen extends StatefulWidget {
@@ -48,10 +49,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
   Future<void> _unbind(Device d) async {
     try {
       final httpBase = widget.app.relayUrl;
-      final res = await http
-          .delete(Uri.parse('$httpBase/api/devices/${d.id}'),
-              headers: {'Authorization': 'Bearer ${widget.app.token}'})
-          .timeout(const Duration(seconds: 15));
+      final res = await http.delete(Uri.parse('$httpBase/api/devices/${d.id}'),
+          headers: {
+            'Authorization': 'Bearer ${widget.app.token}'
+          }).timeout(const Duration(seconds: 15));
       if (res.statusCode != 200 && res.statusCode != 404) {
         throw ApiError('解绑失败 HTTP ${res.statusCode}');
       }
@@ -80,31 +81,64 @@ class _DevicesScreenState extends State<DevicesScreen> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Row(children: [
-              Text(
-                widget.app.plan == 'pro'
-                    ? 'Pro 版 · 设备额度无限'
-                    : '免费版 · 设备 ${widget.app.activeDevices}/${widget.app.deviceLimit}',
-                style: const TextStyle(fontSize: 12, color: Color(0xFF57606A)),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF15171E),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFF242835)),
               ),
-              const Spacer(),
-              Text('在线 ${active.where((d) => d.online).length}',
-                  style: const TextStyle(
-                      fontSize: 12, color: Color(0xFF1F6FEB))),
-            ]),
+              child: Row(children: [
+                const Icon(Icons.cloud_queue,
+                    size: 18, color: Color(0xFF4F7CFF)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.app.plan == 'pro'
+                            ? 'Pro 版 · 设备额度无限'
+                            : '免费版 · 已用 ${widget.app.activeDevices}/${widget.app.deviceLimit} 台',
+                        style: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '在线 ${active.where((d) => d.online).length} 台'
+                        '${pending.isNotEmpty ? ' · 待配对 ${pending.length} 台' : ''}',
+                        style: const TextStyle(
+                            fontSize: 11, color: Color(0xFF8790A4)),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: active.any((d) => d.online)
+                        ? const Color(0xFF35C07A)
+                        : const Color(0xFF6B7385),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ]),
+            ),
           ),
           if (_msg != null)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(_msg!,
-                  style: const TextStyle(color: Colors.red, fontSize: 12)),
+                  style:
+                      const TextStyle(color: Color(0xFFE5544B), fontSize: 12)),
             ),
           Expanded(
             child: RefreshIndicator(
               onRefresh: _refresh,
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                 children: [
                   for (final d in pending)
                     _PendingPairCard(
@@ -117,32 +151,93 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       },
                     ),
                   for (final d in active)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        d.online ? Icons.desktop_mac : Icons.desktop_mac_outlined,
-                        color: d.online ? Colors.green : Colors.grey,
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF15171E),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFF242835)),
                       ),
-                      title: Text(d.name, style: const TextStyle(fontSize: 14)),
-                      subtitle: Text(
-                        d.online ? '在线' : '离线',
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                      trailing: !d.online
-                          ? TextButton(
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF111319),
+                              borderRadius: BorderRadius.circular(12),
+                              border:
+                                  Border.all(color: const Color(0xFF242835)),
+                            ),
+                            child: Icon(
+                              d.online
+                                  ? Icons.desktop_mac
+                                  : Icons.desktop_mac_outlined,
+                              size: 20,
+                              color: d.online
+                                  ? const Color(0xFF4F7CFF)
+                                  : const Color(0xFF6B7385),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(d.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600)),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(
+                                        color: d.online
+                                            ? const Color(0xFF35C07A)
+                                            : const Color(0xFF6B7385),
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      d.online
+                                          ? (d.version != null &&
+                                                  d.version!.isNotEmpty
+                                              ? '在线 · v${d.version}'
+                                              : '在线')
+                                          : '离线',
+                                      style: const TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0xFF8790A4)),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (!d.online)
+                            TextButton(
                               onPressed: () => _unbind(d),
                               child: const Text('解绑',
                                   style: TextStyle(
-                                      fontSize: 13, color: Colors.red)),
-                            )
-                          : null,
+                                      fontSize: 13, color: Color(0xFFE5544B))),
+                            ),
+                        ],
+                      ),
                     ),
                   if (devices.isEmpty)
                     const Padding(
-                      padding: EdgeInsets.only(top: 90),
-                      child: Center(
-                        child: Text('暂无设备，请先在电脑端打开手机面板点「连接」',
-                            style: TextStyle(color: Colors.grey, fontSize: 13)),
+                      padding: EdgeInsets.only(top: 70),
+                      child: AppEmptyState(
+                        icon: Icons.devices_outlined,
+                        title: '还没有绑定电脑',
+                        subtitle: '请先在电脑端打开灵雀，点「出配对码」后回到这里输入 6 位配对码',
                       ),
                     ),
                 ],
@@ -203,7 +298,7 @@ class _PendingPairCardState extends State<_PendingPairCard> {
           children: [
             Row(
               children: [
-                const Icon(Icons.link, color: Colors.orange, size: 18),
+                const Icon(Icons.link, color: Color(0xFFD99A2B), size: 18),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(widget.d.name,
@@ -213,12 +308,12 @@ class _PendingPairCardState extends State<_PendingPairCard> {
                       overflow: TextOverflow.ellipsis),
                 ),
                 const Text('待配对',
-                    style: TextStyle(fontSize: 11, color: Colors.orange)),
+                    style: TextStyle(fontSize: 11, color: Color(0xFFD99A2B))),
               ],
             ),
             const SizedBox(height: 8),
             const Text('电脑端点「出配对码」，在下方输入 6 位配对码完成绑定。',
-                style: TextStyle(fontSize: 12, color: Color(0xFF57606A))),
+                style: TextStyle(fontSize: 12, color: Color(0xFF8790A4))),
             const SizedBox(height: 12),
             TextField(
               controller: _controller,
@@ -238,7 +333,8 @@ class _PendingPairCardState extends State<_PendingPairCard> {
             if (_err != null) ...[
               const SizedBox(height: 6),
               Text(_err!,
-                  style: const TextStyle(color: Colors.red, fontSize: 12)),
+                  style:
+                      const TextStyle(color: Color(0xFFE5544B), fontSize: 12)),
             ],
             const SizedBox(height: 10),
             SizedBox(

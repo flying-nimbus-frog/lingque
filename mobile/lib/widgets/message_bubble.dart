@@ -8,8 +8,9 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/protocol.dart';
+import '../theme/lingque_theme.dart';
 
-const _linkColor = Color(0xFF1F6FEB);
+const _linkColor = Color(0xFF4F7CFF);
 
 /// 末尾标点（ASCII + 中文全角），用于从 URL 尾巴上剥掉，避免链接被污染
 final _trailingPunct = RegExp(r'''[?!.,;:*_~…"'）)]+$''');
@@ -25,12 +26,14 @@ const _webTlds =
     r'''com|net|org|io|ai|co|me|tv|info|biz|app|dev|tech|online|site|store|shop|top|xyz|live|blog|pro|vip|name|cc|cloud|space|digital|design|media|news|video|game|one|mobi|asia|club|fun|cool|world|life|today|work|run|us|uk|de|fr|jp|kr|ru|au|ca|br|mx|nl|se|ch|it|es|pl|no|fi|dk|at|be|pt|gr|ie|tr|sg|hk|tw|my|th|vn|id|ph|nz|za|il|ae|in|cn''';
 
 // ignore: prefer_interpolation_to_compose_strings
-const _bareHost =
-    r'''(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:''' + _webTlds +
+const _bareHost = r'''(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:''' +
+    _webTlds +
     r''')|(?:\d{1,3}\.){3}\d{1,3}|localhost''';
 
 // ignore: prefer_interpolation_to_compose_strings
-const _urlPattern = r'''(?:https?://''' + _urlCharClass + r'''+|www\.''' +
+const _urlPattern = r'''(?:https?://''' +
+    _urlCharClass +
+    r'''+|www\.''' +
     _urlCharClass +
     r'''*|''' +
     _bareHost +
@@ -149,11 +152,11 @@ class _CodeBlockLinkBuilder extends MarkdownElementBuilder {
 }
 
 const _stateColors = {
-  'pending': Colors.grey,
-  'running': Colors.orange,
-  'completed': Colors.green,
-  'error': Colors.red,
-  'cancelled': Colors.grey,
+  'pending': Color(0xFF6B7385),
+  'running': Color(0xFFD99A2B),
+  'completed': Color(0xFF35C07A),
+  'error': Color(0xFFE5544B),
+  'cancelled': Color(0xFF6B7385),
 };
 
 /// 全局展开状态注册：屏幕级悬浮「收起」按钮用
@@ -188,7 +191,7 @@ class ToolCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = part.toolStatus;
-    final color = _stateColors[status] ?? Colors.grey;
+    final color = _stateColors[status] ?? const Color(0xFF6B7385);
     String body = '';
     final input = part.toolInput;
     if (input != null) {
@@ -205,8 +208,8 @@ class ToolCard extends StatelessWidget {
       margin: const EdgeInsets.only(top: 6),
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border.all(color: color),
+        color: const Color(0xFF111319),
+        border: Border.all(color: color.withAlpha(90)),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -223,11 +226,13 @@ class ToolCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   part.tool ?? 'tool',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600),
                 ),
               ),
               Text(status,
-                  style: TextStyle(fontSize: 11, color: color, letterSpacing: 0.5)),
+                  style: TextStyle(
+                      fontSize: 11, color: color, letterSpacing: 0.5)),
             ],
           ),
           if (body.isNotEmpty)
@@ -235,7 +240,9 @@ class ToolCard extends StatelessWidget {
               padding: const EdgeInsets.only(top: 6),
               child: Text(body,
                   style: const TextStyle(
-                      fontSize: 12, color: Color(0xFF57606A), fontFamily: 'monospace')),
+                      fontSize: 12,
+                      color: Color(0xFF8790A4),
+                      fontFamily: 'monospace')),
             ),
         ],
       ),
@@ -252,11 +259,14 @@ class MessageBubble extends StatefulWidget {
   final String role;
   final List<Part> parts;
   final bool running;
+  final Widget Function(BuildContext context, Attachment attachment)?
+      attachmentBuilder;
   const MessageBubble({
     super.key,
     required this.role,
     required this.parts,
     this.running = false,
+    this.attachmentBuilder,
   });
 
   @override
@@ -315,34 +325,81 @@ class _MessageBubbleState extends State<MessageBubble> {
     final textParts = widget.parts
         .where((p) => p.type == 'text' && (p.text ?? '').isNotEmpty)
         .toList();
+    final attachments = widget.parts
+        .where((p) => p.isAttachment && p.attachment != null)
+        .map((p) => p.attachment!)
+        .toList();
     final showExpanded = widget.running || _expanded;
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: GestureDetector(
-        onLongPress: _copy,
-        child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 6),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.88),
-          decoration: BoxDecoration(
-            color: isUser ? const Color(0xFF95EC69) : const Color(0xFFF2F3F5),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (textParts.isNotEmpty)
-                isUser
-                    ? Text(
-                        _bodyText,
-                        style: const TextStyle(
-                            fontSize: 15, height: 1.5, color: Color(0xFF1F2328)),
-                      )
-                    : _CollapsibleAnswer(
-                        text: _bodyText,
-                        expanded: showExpanded,
-                        onToggle: _toggle,
-                      ),            ],
+    return TweenAnimationBuilder<double>(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      tween: Tween(begin: 0, end: 1),
+      builder: (_, v, child) => Opacity(
+        opacity: v,
+        child: Transform.translate(
+          offset: Offset(0, (1 - v) * 8),
+          child: child,
+        ),
+      ),
+      child: Align(
+        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+        child: GestureDetector(
+          onLongPress: _copy,
+          child: Container(
+            margin: const EdgeInsets.symmetric(vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            constraints: BoxConstraints(
+                maxWidth: MediaQuery.of(context).size.width * 0.88),
+            decoration: BoxDecoration(
+              gradient: isUser ? LqColors.brandGradient : null,
+              color: isUser ? null : const Color(0xFF15171E),
+              border:
+                  isUser ? null : Border.all(color: const Color(0xFF242835)),
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(16),
+                topRight: const Radius.circular(16),
+                bottomLeft: Radius.circular(isUser ? 16 : 4),
+                bottomRight: Radius.circular(isUser ? 4 : 16),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (textParts.isNotEmpty)
+                  isUser
+                      ? Text(
+                          _bodyText,
+                          style: const TextStyle(
+                              fontSize: 15, height: 1.5, color: Colors.white),
+                        )
+                      : _CollapsibleAnswer(
+                          text: _bodyText,
+                          expanded: showExpanded,
+                          onToggle: _toggle,
+                        ),
+                if (attachments.isNotEmpty) ...[
+                  if (textParts.isNotEmpty) const SizedBox(height: 8),
+                  for (var i = 0; i < attachments.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 6),
+                    if (widget.attachmentBuilder != null)
+                      widget.attachmentBuilder!(context, attachments[i])
+                    else
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF111319),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFF242835)),
+                        ),
+                        child: Text(attachments[i].name,
+                            style: const TextStyle(
+                                fontSize: 12, color: Color(0xFFE9ECF3))),
+                      ),
+                  ],
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -373,28 +430,28 @@ class _CollapsibleAnswer extends StatelessWidget {
             builders: {'pre': _CodeBlockLinkBuilder()},
             styleSheet: MarkdownStyleSheet(
               p: const TextStyle(
-                  fontSize: 15, height: 1.5, color: Color(0xFF1F2328)),
+                  fontSize: 15, height: 1.5, color: Color(0xFFE9ECF3)),
               strong: const TextStyle(
-                  fontWeight: FontWeight.w700, color: Color(0xFF1F2328)),
+                  fontWeight: FontWeight.w700, color: Color(0xFFE9ECF3)),
               a: const TextStyle(
                   color: _linkColor, decoration: TextDecoration.underline),
               code: const TextStyle(
                   fontSize: 13,
                   fontFamily: 'monospace',
-                  color: Color(0xFF24292F),
-                  backgroundColor: Color(0xFFE8ECF0)),
+                  color: Color(0xFFE9ECF3),
+                  backgroundColor: Color(0xFF1D2130)),
               codeblockDecoration: BoxDecoration(
                 color: const Color(0xFF0D1117),
                 borderRadius: BorderRadius.circular(8),
               ),
               codeblockPadding: const EdgeInsets.all(10),
               blockquoteDecoration: BoxDecoration(
-                color: const Color(0xFFE8ECF0),
+                color: const Color(0xFF1D2130),
                 borderRadius: BorderRadius.circular(6),
               ),
-              blockquote: const TextStyle(color: Color(0xFF57606A)),
+              blockquote: const TextStyle(color: Color(0xFF8790A4)),
               horizontalRuleDecoration: const BoxDecoration(
-                border: Border(top: BorderSide(color: Color(0xFFD0D7DE))),
+                border: Border(top: BorderSide(color: Color(0xFF242835))),
               ),
             ),
             onTapLink: (_, href, __) => openLink(href),
@@ -404,22 +461,23 @@ class _CollapsibleAnswer extends StatelessWidget {
             child: const Padding(
               padding: EdgeInsets.only(top: 6),
               child: Text('▾ 收起',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF8C959F))),
+                  style: TextStyle(fontSize: 12, color: Color(0xFF6B7385))),
             ),
           ),
         ],
       );
     }
-    final firstLine =
-        text.trim().split('\n').firstWhere((l) => l.trim().isNotEmpty,
-            orElse: () => '');
+    final firstLine = text
+        .trim()
+        .split('\n')
+        .firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
     // 单行内容无需展开
     final hasMore = text.trim() != firstLine;
     if (!hasMore) {
       return _LinkifiedText(
         text: firstLine,
         style: const TextStyle(
-            fontSize: 15, height: 1.5, color: Color(0xFF1F2328)),
+            fontSize: 15, height: 1.5, color: Color(0xFFE9ECF3)),
       );
     }
     return GestureDetector(
@@ -430,16 +488,16 @@ class _CollapsibleAnswer extends StatelessWidget {
             text: firstLine,
             maxLines: 1,
             style: const TextStyle(
-                fontSize: 15, height: 1.5, color: Color(0xFF1F2328)),
+                fontSize: 15, height: 1.5, color: Color(0xFFE9ECF3)),
           ),
           Positioned(
             right: 0,
             bottom: -2,
             child: Container(
               padding: const EdgeInsets.only(left: 4, top: 6),
-              color: const Color(0xFFF2F3F5),
+              color: const Color(0xFF15171E),
               child: const Text('▾ 展开',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF8C959F))),
+                  style: TextStyle(fontSize: 12, color: Color(0xFF6B7385))),
             ),
           ),
         ],
@@ -505,8 +563,7 @@ class _LinkifiedTextState extends State<_LinkifiedText> {
     return Text.rich(
       TextSpan(style: widget.style, children: _buildSpans()),
       maxLines: widget.maxLines,
-      overflow:
-          widget.maxLines == null ? null : TextOverflow.ellipsis,
+      overflow: widget.maxLines == null ? null : TextOverflow.ellipsis,
     );
   }
 }
@@ -532,7 +589,9 @@ class _ToolSummaryStripState extends State<ToolSummaryStrip> {
     for (final t in tools) {
       final name = t.tool ?? 'tool';
       counts[name] = (counts[name] ?? 0) + 1;
-      if (t.toolStatus == 'running' || t.toolStatus == 'pending') running = true;
+      if (t.toolStatus == 'running' || t.toolStatus == 'pending') {
+        running = true;
+      }
     }
     final summary =
         counts.entries.map((e) => '${e.key}×${e.value}').join(' · ');
@@ -547,9 +606,9 @@ class _ToolSummaryStripState extends State<ToolSummaryStrip> {
         margin: const EdgeInsets.only(top: 6),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         decoration: BoxDecoration(
-          color: const Color(0xFFF4F1E8),
+          color: const Color(0xFF241C0E),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: const Color(0xFFE5DCC3)),
+          border: Border.all(color: const Color(0xFF453518)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -558,13 +617,13 @@ class _ToolSummaryStripState extends State<ToolSummaryStrip> {
               children: [
                 const Text('🛠', style: TextStyle(fontSize: 12)),
                 const SizedBox(width: 4),
-Expanded(
+                Expanded(
                   child: Text(
                     label,
                     style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: Color(0xFF8A6D1A)),
+                        color: Color(0xFFD99A2B)),
                   ),
                 ),
               ],
@@ -612,9 +671,9 @@ class _ReasoningStripState extends State<ReasoningStrip> {
         margin: const EdgeInsets.only(top: 6),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         decoration: BoxDecoration(
-          color: const Color(0xFFEAF2FF),
+          color: const Color(0xFF16213D),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: const Color(0xFFB6D4FF)),
+          border: Border.all(color: const Color(0xFF2A3B66)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -628,7 +687,7 @@ class _ReasoningStripState extends State<ReasoningStrip> {
                       style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: Color(0xFF1F6FEB))),
+                          color: Color(0xFF4F7CFF))),
                 ),
               ],
             ),
@@ -638,7 +697,9 @@ class _ReasoningStripState extends State<ReasoningStrip> {
                       padding: const EdgeInsets.only(top: 6),
                       child: Text(text,
                           style: const TextStyle(
-                              fontSize: 13, height: 1.5, color: Color(0xFF57606A))),
+                              fontSize: 13,
+                              height: 1.5,
+                              color: Color(0xFF8790A4))),
                     )
                   : SingleChildScrollView(
                       controller: _scrollCtrl,
@@ -648,7 +709,7 @@ class _ReasoningStripState extends State<ReasoningStrip> {
                         child: Text(text,
                             maxLines: 1,
                             style: const TextStyle(
-                                fontSize: 12, color: Color(0xFF57606A))),
+                                fontSize: 12, color: Color(0xFF8790A4))),
                       ),
                     ),
           ],

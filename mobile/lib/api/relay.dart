@@ -100,10 +100,9 @@ class RelayApp {
 
   static Future<RelayApp> register(
       String relayUrl, String email, String password) async {
-    final d = await _post('$relayUrl/api/register',
-        {'email': email, 'password': password});
-    final app = RelayApp(
-        relayUrl: relayUrl, token: d['token'], email: email);
+    final d = await _post(
+        '$relayUrl/api/register', {'email': email, 'password': password});
+    final app = RelayApp(relayUrl: relayUrl, token: d['token'], email: email);
     final u = d['user'];
     if (u is Map && u['emailVerified'] is bool) {
       app.emailVerified = u['emailVerified'] as bool;
@@ -115,8 +114,7 @@ class RelayApp {
       String relayUrl, String email, String password) async {
     final d = await _post(
         '$relayUrl/api/login', {'email': email, 'password': password});
-    final app = RelayApp(
-        relayUrl: relayUrl, token: d['token'], email: email);
+    final app = RelayApp(relayUrl: relayUrl, token: d['token'], email: email);
     final u = d['user'];
     if (u is Map && u['emailVerified'] is bool) {
       app.emailVerified = u['emailVerified'] as bool;
@@ -180,8 +178,7 @@ class RelayApp {
 
   /// 拉取当前套餐信息
   Future<void> fetchPlan() async {
-    final res = await http
-        .get(Uri.parse('$_httpBase/api/plan'), headers: {
+    final res = await http.get(Uri.parse('$_httpBase/api/plan'), headers: {
       'Authorization': 'Bearer $token',
     }).timeout(const Duration(seconds: 15));
     if (res.statusCode != 200) return;
@@ -200,7 +197,8 @@ class RelayApp {
     }).timeout(const Duration(seconds: 15));
     if (res.statusCode != 200) throw ApiError('重发失败 HTTP ${res.statusCode}');
     final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-    if (data['message'] != null && (data['message'] as String).contains('already')) {
+    if (data['message'] != null &&
+        (data['message'] as String).contains('already')) {
       throw ApiError('邮箱已验证');
     }
   }
@@ -220,14 +218,16 @@ class RelayApp {
 
   /// 手机端确认配对：输入桌面端显示的 6 位配对码（按码匹配，无需指定设备）。
   Future<void> pairDevice(String code) async {
-    final res = await http.post(
-      Uri.parse('$_httpBase/api/devices/pair'),
-      headers: {
-        'Authorization': 'Bearer $token',
-        'Content-Type': 'application/json',
-      },
-      body: jsonEncode({'code': code}),
-    ).timeout(const Duration(seconds: 15));
+    final res = await http
+        .post(
+          Uri.parse('$_httpBase/api/devices/pair'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'code': code}),
+        )
+        .timeout(const Duration(seconds: 15));
     if (res.statusCode == 401) throw ApiError('配对码错误，请检查后重试');
     if (res.statusCode == 410) throw ApiError('配对码已过期，请在电脑端重新注册');
     if (res.statusCode != 200) {
@@ -239,14 +239,16 @@ class RelayApp {
   /// 手机端确认配对（v2 标准流程）：桌面端注册设备并显示配对码，
   /// 手机端对这台"待配对"设备输入该码完成绑定。
   Future<void> confirmPairDevice(String deviceId, String code) async {
-    final res = await http.post(
-      Uri.parse('$_httpBase/api/devices/$deviceId/pair'),
-      headers: {
-        'Authorization': 'Bearer $token',
-        'Content-Type': 'application/json',
-      },
-      body: jsonEncode({'code': code}),
-    ).timeout(const Duration(seconds: 15));
+    final res = await http
+        .post(
+          Uri.parse('$_httpBase/api/devices/$deviceId/pair'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'code': code}),
+        )
+        .timeout(const Duration(seconds: 15));
     if (res.statusCode == 401) throw ApiError('配对码错误，请检查后重试');
     if (res.statusCode == 410) throw ApiError('配对码已过期，请在电脑端重新注册');
     if (res.statusCode == 404) throw ApiError('设备不存在，请刷新后重试');
@@ -268,7 +270,8 @@ class RelayApp {
     final oldSub = _sub;
     _sub = null;
     await oldSub?.cancel();
-    final uri = Uri.parse('$_wsBase/ws/phone?token=${Uri.encodeQueryComponent(token)}');
+    final uri =
+        Uri.parse('$_wsBase/ws/phone?token=${Uri.encodeQueryComponent(token)}');
     final ws = WebSocketChannel.connect(uri);
     _ws = ws;
     _sub = ws.stream.listen(
@@ -290,7 +293,8 @@ class RelayApp {
     _watchdog = Timer.periodic(const Duration(seconds: 10), (_) {
       if (_closed || !identical(_ws, ws)) return;
       final now = DateTime.now();
-      if (_lastRecv != null && now.difference(_lastRecv!) > const Duration(seconds: 22)) {
+      if (_lastRecv != null &&
+          now.difference(_lastRecv!) > const Duration(seconds: 22)) {
         try {
           _ws?.sink.close();
         } catch (_) {
@@ -334,7 +338,8 @@ class RelayApp {
             );
           }
           if (!_events.isClosed) {
-            _events.add({'type': 'device.online', 'deviceID': id, 'online': online});
+            _events.add(
+                {'type': 'device.online', 'deviceID': id, 'online': online});
           }
           break;
         case 'cmd.result':
@@ -363,8 +368,8 @@ class RelayApp {
     wsAlive.value = false;
     _watchdog?.cancel();
     _pingTimer?.cancel();
-    _pending.forEach(
-        (_, c) => c.complete(const CmdResult(id: '', ok: false, error: '连接断开')));
+    _pending.forEach((_, c) =>
+        c.complete(const CmdResult(id: '', ok: false, error: '连接断开')));
     _pending.clear();
     if (_closed) return;
     _reconnectTimer?.cancel();
@@ -396,13 +401,14 @@ class RelayApp {
   static int _seq = 0;
 
   Future<CmdResult> cmd(
-      String deviceId,
-      String method,
-      String path, [
-      Map<String, dynamic>? body,
-      Duration timeout = const Duration(milliseconds: 20000),
-    ]) async {
-    final id = 'req_${DateTime.now().millisecondsSinceEpoch}_${_seq++}_${_rand.nextInt(9999)}';
+    String deviceId,
+    String method,
+    String path, [
+    Map<String, dynamic>? body,
+    Duration timeout = const Duration(milliseconds: 20000),
+  ]) async {
+    final id =
+        'req_${DateTime.now().millisecondsSinceEpoch}_${_seq++}_${_rand.nextInt(9999)}';
     final completer = Completer<CmdResult>();
     _pending[id] = completer;
     _safeSend(CmdRequest(

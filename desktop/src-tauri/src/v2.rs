@@ -49,6 +49,128 @@ fn map_session(s: &Value) -> Value {
     })
 }
 
+fn guess_mime(name: &str) -> &'static str {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "bmp" => "image/bmp",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "markdown" | "json" | "yaml" | "yml" | "xml" | "log" => "text/plain",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+fn attachment_from_value(msg_id: &str, idx: usize, raw: &Value) -> Option<Value> {
+    let str_at = |v: &Value, keys: &[&str]| -> String {
+        for k in keys {
+            if let Some(s) = v.get(*k).and_then(|x| x.as_str()) {
+                if !s.trim().is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+        String::new()
+    };
+    let source = raw.get("source").unwrap_or(&Value::Null);
+    let mut path = str_at(raw, &["path", "filePath", "file_path"]);
+    if path.is_empty() {
+        path = str_at(source, &["path", "filePath", "file_path"]);
+    }
+    let mut url = str_at(raw, &["url", "uri"]);
+    if url.is_empty() {
+        url = str_at(source, &["url", "uri"]);
+    }
+    let mut name = str_at(raw, &["filename", "name", "title", "fileName"]);
+    if name.is_empty() {
+        let probe = if !path.is_empty() { &path } else { &url };
+        if !probe.starts_with("data:") {
+            name = probe
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(probe)
+                .to_string();
+        }
+    }
+    if name.is_empty() {
+        name = "附件".into();
+    }
+    let mut mime = str_at(raw, &["mime", "mimeType", "contentType", "mediaType"]);
+    if mime.is_empty() {
+        mime = str_at(source, &["mime", "mimeType", "contentType", "mediaType"]);
+    }
+    if mime.is_empty() {
+        mime = guess_mime(&name).to_string();
+    }
+    let size = raw
+        .get("size")
+        .and_then(|x| x.as_u64())
+        .or_else(|| source.get("size").and_then(|x| x.as_u64()))
+        .unwrap_or(0);
+    if path.is_empty() && url.is_empty() && name == "附件" {
+        return None;
+    }
+    let mut att = json!({
+        "name": name,
+        "mime": mime,
+        "size": size,
+    });
+    if !path.is_empty() {
+        att["path"] = json!(path);
+        att["source"] = json!("desktop");
+    }
+    if !url.is_empty() {
+        if url.starts_with("data:") {
+            att["dataUrl"] = json!(url);
+        } else {
+            att["url"] = json!(url);
+        }
+    }
+    Some(json!({
+        "id": format!("{msg_id}:att:{idx}"),
+        "type": "attachment",
+        "messageID": msg_id,
+        "attachment": att,
+    }))
+}
+
+fn error_text_value(err: &Value) -> String {
+    if let Some(s) = err.as_str() {
+        if !s.trim().is_empty() {
+            return s.to_string();
+        }
+    }
+    if let Some(m) = err.get("message").and_then(|x| x.as_str()) {
+        if !m.trim().is_empty() {
+            return m.to_string();
+        }
+    }
+    if let Some(m) = err.pointer("/data/message").and_then(|x| x.as_str()) {
+        if !m.trim().is_empty() {
+            return m.to_string();
+        }
+    }
+    if let Some(n) = err.get("name").and_then(|x| x.as_str()) {
+        if !n.trim().is_empty() {
+            return n.to_string();
+        }
+    }
+    let text = err.to_string();
+    if text.is_empty() || text == "null" {
+        "执行出错".into()
+    } else {
+        text
+    }
+}
+
 /// v2 消息列表 → 手机端 v1 `{info, parts}` 结构（按时间正序）。
 fn map_messages(data: &Value) -> Value {
     let empty = Vec::new();
@@ -81,9 +203,31 @@ fn map_messages(data: &Value) -> Value {
                     "messageID": id,
                 }));
             }
-        } else if let Some(content) = m.get("content").and_then(|c| c.as_array()) {
+            let mut att_ord = 0usize;
+            if let Some(content) = m.get("content").and_then(|c| c.as_array()) {
+                for c in content {
+                    let t = c.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                    if matches!(t, "file" | "image" | "attachment" | "document") {
+                        if let Some(p) = attachment_from_value(id, att_ord, c) {
+                            parts.push(p);
+                            att_ord += 1;
+                        }
+                    }
+                }
+            }
+            if let Some(atts) = m.get("attachments").and_then(|a| a.as_array()) {
+                for att in atts {
+                    if let Some(p) = attachment_from_value(id, att_ord, att) {
+                        parts.push(p);
+                        att_ord += 1;
+                    }
+                }
+            }
+        } else {
+            if let Some(content) = m.get("content").and_then(|c| c.as_array()) {
             let mut text_ord = 0usize;
             let mut reasoning_ord = 0usize;
+            let mut att_ord = 0usize;
             for c in content {
                 match c.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                     "text" => {
@@ -114,7 +258,38 @@ fn map_messages(data: &Value) -> Value {
                             "messageID": id,
                         }));
                     }
+                    "file" | "image" | "attachment" | "document" => {
+                        if let Some(p) = attachment_from_value(id, att_ord, c) {
+                            parts.push(p);
+                            att_ord += 1;
+                        }
+                    }
+                    "error" => {
+                        let msg = c
+                            .get("text")
+                            .or_else(|| c.get("message"))
+                            .map(error_text_value)
+                            .unwrap_or_else(|| error_text_value(c));
+                        parts.push(json!({
+                            "id": format!("{id}:error:0"),
+                            "type": "error",
+                            "text": msg,
+                            "messageID": id,
+                        }));
+                    }
                     _ => {}
+                }
+            }
+            }
+            // 部分版本把执行错误放在 assistant message 顶层 error 字段
+            if let Some(err) = m.get("error") {
+                if !err.is_null() && !parts.iter().any(|p| p.get("type").and_then(|t| t.as_str()) == Some("error")) {
+                    parts.push(json!({
+                        "id": format!("{id}:error:0"),
+                        "type": "error",
+                        "text": error_text_value(err),
+                        "messageID": id,
+                    }));
                 }
             }
         }
@@ -164,13 +339,17 @@ pub async fn request(
         ("POST", ["session", sid, "prompt_async"]) => prompt(oc, sid, &body).await,
         ("POST", ["session", sid, "abort"]) => interrupt(oc, sid).await,
         ("POST", ["session", sid, "permissions", pid]) => {
-            // 手机端把 v2 的 question 也当作权限卡片答复；form id 以 frm_ 开头
+            // 旧客户端兼容：把 v2 的 question 也当作权限卡片答复；form id 以 frm_ 开头
             if pid.starts_with("frm_") {
                 form_reply(oc, sid, pid, &body).await
             } else {
                 permission_reply(oc, sid, pid, &body).await
             }
         }
+        ("POST", ["session", sid, "questions", fid, "answer"]) => {
+            question_answer(oc, sid, fid, &body).await
+        }
+        ("DELETE", ["session", sid, "questions", fid]) => question_cancel(oc, sid, fid).await,
         ("PATCH", ["session", sid]) => rename_session(oc, sid, &body).await,
         _ => Err(format!("不支持的指令（v2 适配层）: {m} {path}")),
     }
@@ -362,7 +541,50 @@ async fn form_fields(oc: &OpenCodeClient, sid: &str, fid: &str) -> Result<Vec<Va
         .unwrap_or_default())
 }
 
-/// v2 的 question（form）→ 手机端把它当权限卡片答复：
+/// 结构化问题表单答复：answers 为完整字段 Map（key → 值），原样提交给 v2 form/reply。
+async fn question_answer(
+    oc: &OpenCodeClient,
+    sid: &str,
+    fid: &str,
+    body: &Option<Value>,
+) -> Result<Value, String> {
+    let answers = body
+        .as_ref()
+        .and_then(|b| b.get("answers"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let p = format!("/api/session/{sid}/form/{fid}/reply");
+    let (st, data) = oc
+        .http_raw("POST", &p, Some(json!({"answer": answers})))
+        .await?;
+    if st == 404 {
+        return Err(format!(
+            "HTTP 404 /session/{sid}/questions/{fid} (Question request not found)"
+        ));
+    }
+    if st >= 300 {
+        return Err(http_err(st, &p, &data));
+    }
+    if let Ok(mut m) = FORMS.lock() {
+        m.remove(fid);
+    }
+    Ok(json!(true))
+}
+
+/// 取消问题表单：等价于桌面端取消 question；已不存在视为已处理。
+async fn question_cancel(oc: &OpenCodeClient, sid: &str, fid: &str) -> Result<Value, String> {
+    let p = format!("/api/session/{sid}/form/{fid}");
+    let (st, data) = oc.http_raw("DELETE", &p, None).await?;
+    if st >= 300 && st != 404 {
+        return Err(http_err(st, &p, &data));
+    }
+    if let Ok(mut m) = FORMS.lock() {
+        m.remove(fid);
+    }
+    Ok(json!(true))
+}
+
+/// v2 的 question（form）→ 旧版手机端把它当权限卡片答复（兼容路径）：
 /// 文本答案映射到第一个字段；取消则 DELETE 表单。
 async fn form_reply(
     oc: &OpenCodeClient,
@@ -875,16 +1097,15 @@ impl EventAdapter {
                         },
                     );
                 }
-                // 手机端把 question 当权限卡片：permission=question + userText=问题
+                // 结构化问题事件：完整字段交给手机端渲染表单
                 vec![v1(
-                    "permission.asked",
+                    "question.asked",
                     json!({
                         "id": fid,
                         "sessionID": fsid,
-                        "permission": "question",
-                        "userText": title,
-                        "metadata": {"question": title, "fields": fields.clone()},
-                        "patterns": fields,
+                        "title": title,
+                        "metadata": form.get("metadata").cloned().unwrap_or(json!({})),
+                        "fields": fields.clone(),
                     }),
                 )]
             }
@@ -901,7 +1122,7 @@ impl EventAdapter {
                     m.remove(fid);
                 }
                 vec![v1(
-                    "permission.replied",
+                    "question.replied",
                     json!({"id": fid, "sessionID": fsid}),
                 )]
             }
@@ -1052,6 +1273,37 @@ mod tests {
     }
 
     #[test]
+    fn maps_attachment_parts() {
+        let data = json!({"data": [
+            {"id": "msg_a", "type": "assistant", "time": {"created": 2}, "content": [
+                {"type": "text", "text": "看这张图"},
+                {"type": "image", "filename": "shot.png", "mime": "image/png", "path": "/tmp/shot.png", "size": 123}
+            ]},
+            {"id": "msg_u", "type": "user", "time": {"created": 1}, "text": "看图",
+             "content": [{"type": "file", "filename": "doc.pdf", "mime": "application/pdf", "url": "https://x/y.pdf"}]}
+        ]});
+        let out = map_messages(&data);
+        let arr = out.as_array().unwrap();
+        assert_eq!(arr[0]["parts"][1]["type"], "attachment");
+        assert_eq!(arr[0]["parts"][1]["attachment"]["name"], "doc.pdf");
+        assert_eq!(arr[1]["parts"][1]["type"], "attachment");
+        assert_eq!(arr[1]["parts"][1]["attachment"]["path"], "/tmp/shot.png");
+        assert_eq!(arr[1]["parts"][1]["attachment"]["source"], "desktop");
+    }
+
+    #[test]
+    fn maps_error_parts() {
+        let data = json!({"data": [
+            {"id": "msg_err", "type": "assistant", "time": {"created": 2},
+             "error": {"message": "模型额度不足"}}
+        ]});
+        let out = map_messages(&data);
+        let arr = out.as_array().unwrap();
+        assert_eq!(arr[0]["parts"][0]["type"], "error");
+        assert_eq!(arr[0]["parts"][0]["text"], "模型额度不足");
+    }
+
+    #[test]
     fn translates_permission_events() {
         let mut a = EventAdapter::new();
         let out = a.translate(&ev(
@@ -1083,23 +1335,25 @@ mod tests {
             "form.created",
             json!({"form": {
                 "id": "frm_1", "sessionID": "ses_1", "title": "选颜色",
-                "fields": [{"key": "color", "type": "string", "title": "颜色"}]
+                "fields": [
+                    {"key": "color", "type": "string", "title": "颜色",
+                     "options": [{"value": "blue", "label": "蓝色"}]},
+                    {"key": "confirm", "type": "boolean", "title": "确认", "required": true}
+                ]
             }}),
         ));
-        assert_eq!(out[0]["type"], "permission.asked");
-        assert_eq!(out[0]["properties"]["permission"], "question");
-        assert_eq!(out[0]["properties"]["userText"], "选颜色");
+        assert_eq!(out[0]["type"], "question.asked");
         assert_eq!(out[0]["properties"]["id"], "frm_1");
-        assert_eq!(
-            out[0]["properties"]["metadata"]["fields"][0]["key"],
-            "color"
-        );
+        assert_eq!(out[0]["properties"]["sessionID"], "ses_1");
+        assert_eq!(out[0]["properties"]["title"], "选颜色");
+        assert_eq!(out[0]["properties"]["fields"][0]["key"], "color");
+        assert_eq!(out[0]["properties"]["fields"][1]["type"], "boolean");
 
         let out = a.translate(&ev(
             "form.replied",
-            json!({"id": "frm_1", "sessionID": "ses_1", "answer": {"color": "蓝"}}),
+            json!({"id": "frm_1", "sessionID": "ses_1", "answer": {"color": "blue"}}),
         ));
-        assert_eq!(out[0]["type"], "permission.replied");
+        assert_eq!(out[0]["type"], "question.replied");
     }
 
     /// 真实连接本机 OpenCode 桌面版（需要它正在运行）：
@@ -1107,12 +1361,13 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_v2_roundtrip() {
-        let found = discover("/tmp/lq_v2_test", "")
+        let dir = std::env::var("LQ_V2_TEST_DIR").unwrap_or_else(|_| "/tmp/lq_v2_test".into());
+        let found = discover(&dir, "")
             .await
             .expect("未发现本机 opencode");
         assert_eq!(found.mode, ApiMode::V2);
         println!("found {} {:?}", found.url, found.mode);
-        let oc = OpenCodeClient::new(found.url.clone(), found.password.clone(), "/tmp/lq_v2_test".into());
+        let oc = OpenCodeClient::new(found.url.clone(), found.password.clone(), dir.clone());
         let sessions = request(&oc, "GET", "/session", None).await.unwrap();
         assert!(sessions.is_array());
         println!("sessions={}", sessions.as_array().unwrap().len());
@@ -1126,7 +1381,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (u, p) = (found.url.clone(), found.password.clone());
         tokio::spawn(async move {
-            stream_events(u, p, "/tmp/lq_v2_test".to_string(), tx).await;
+            stream_events(u, p, dir.clone(), tx).await;
         });
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
 
@@ -1178,24 +1433,41 @@ mod tests {
             .unwrap();
         println!("history messages={}", msgs.as_array().unwrap().len());
 
-        // form（question）：创建 → 通过手机端的 permissions 路径答复 → 状态 answered
+        // form（question）：多字段 + 选项 + 必填 → 结构化 answers 答复 → 状态 answered
         let (_, created) = oc
             .http_raw(
                 "POST",
                 &format!("/api/session/{id}/form"),
                 Some(json!({
                     "title": "测试提问",
-                    "fields": [{"key": "ans", "type": "string", "title": "答案"}]
+                    "fields": [
+                        {"key": "plan", "type": "string", "title": "方案", "required": true,
+                         "options": [{"value": "blue", "label": "蓝色"}, {"value": "red", "label": "红色"}],
+                         "custom": false},
+                        {"key": "confirm", "type": "boolean", "title": "确认", "required": true}
+                    ]
                 })),
             )
             .await
             .unwrap();
         let fid = created["data"]["id"].as_str().unwrap().to_string();
+        // 缺必填字段应被拒绝（验证后端校验与错误透传）
+        let err = request(
+            &oc,
+            "POST",
+            &format!("/session/{id}/questions/{fid}/answer"),
+            Some(json!({"answers": {"plan": "blue"}})),
+        )
+        .await
+        .unwrap_err();
+        println!("missing field err={err}");
+        assert!(err.contains("Missing required form field"));
+        // 完整字段答复成功
         request(
             &oc,
             "POST",
-            &format!("/session/{id}/permissions/{fid}"),
-            Some(json!({"response": "蓝色"})),
+            &format!("/session/{id}/questions/{fid}/answer"),
+            Some(json!({"answers": {"plan": "blue", "confirm": true}})),
         )
         .await
         .unwrap();
@@ -1206,6 +1478,127 @@ mod tests {
         let state = detail.pointer("/data/state/status").and_then(|x| x.as_str());
         println!("form state={state:?}");
         assert_eq!(state, Some("answered"));
+
+        // 取消路径：新建表单后走新的 questions DELETE 指令
+        let (_, created2) = oc
+            .http_raw(
+                "POST",
+                &format!("/api/session/{id}/form"),
+                Some(json!({
+                    "title": "取消测试",
+                    "fields": [{"key": "ans", "type": "string", "title": "答案"}]
+                })),
+            )
+            .await
+            .unwrap();
+        let fid2 = created2["data"]["id"].as_str().unwrap().to_string();
+        request(
+            &oc,
+            "DELETE",
+            &format!("/session/{id}/questions/{fid2}"),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let _ = oc
+            .http_raw("DELETE", &format!("/api/session/{id}"), None)
+            .await;
+    }
+
+    /// 真实连接本机 OpenCode 桌面版，仅验证 v2 question 结构化表单链路：
+    /// 多字段必填校验 → 完整 answers 成功 → 取消 DELETE 成功。
+    /// `LQ_V2_TEST_DIR=<valid dir> cargo test --lib live_v2_questions -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_v2_questions() {
+        let dir = std::env::var("LQ_V2_TEST_DIR").unwrap_or_else(|_| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ".".into())
+        });
+        let found = discover(&dir, "").await.expect("未发现本机 opencode");
+        assert_eq!(found.mode, ApiMode::V2);
+        let oc = OpenCodeClient::new(found.url.clone(), found.password.clone(), dir);
+        let s = request(
+            &oc,
+            "POST",
+            "/session",
+            Some(json!({"title": "adapter question live test"})),
+        )
+        .await
+        .unwrap();
+        let id = s["id"].as_str().unwrap().to_string();
+
+        let (_, created) = oc
+            .http_raw(
+                "POST",
+                &format!("/api/session/{id}/form"),
+                Some(json!({
+                    "title": "请选择方案",
+                    "fields": [
+                        {"key": "plan", "type": "string", "title": "方案", "required": true,
+                         "options": [{"value": "A", "label": "方案A"}, {"value": "B", "label": "方案B"}],
+                         "custom": false},
+                        {"key": "confirm", "type": "boolean", "title": "确认", "required": true}
+                    ]
+                })),
+            )
+            .await
+            .unwrap();
+        let fid = created["data"]["id"].as_str().unwrap().to_string();
+
+        let err = request(
+            &oc,
+            "POST",
+            &format!("/session/{id}/questions/{fid}/answer"),
+            Some(json!({"answers": {"plan": "A"}})),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Missing required form field"), "{err}");
+
+        request(
+            &oc,
+            "POST",
+            &format!("/session/{id}/questions/{fid}/answer"),
+            Some(json!({"answers": {"plan": "A", "confirm": true}})),
+        )
+        .await
+        .unwrap();
+        let (_, detail) = oc
+            .http_raw("GET", &format!("/api/session/{id}/form/{fid}"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            detail.pointer("/data/state/status").and_then(|x| x.as_str()),
+            Some("answered")
+        );
+
+        let (_, created2) = oc
+            .http_raw(
+                "POST",
+                &format!("/api/session/{id}/form"),
+                Some(json!({
+                    "title": "取消测试",
+                    "fields": [{"key": "ans", "type": "string", "title": "答案"}]
+                })),
+            )
+            .await
+            .unwrap();
+        let fid2 = created2["data"]["id"].as_str().unwrap().to_string();
+        question_cancel(&oc, &id, &fid2).await.unwrap();
+        let (st, detail2) = oc
+            .http_raw("GET", &format!("/api/session/{id}/form/{fid2}"), None)
+            .await
+            .unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(
+            detail2
+                .pointer("/data/state/status")
+                .and_then(|x| x.as_str()),
+            Some("cancelled")
+        );
 
         let _ = oc
             .http_raw("DELETE", &format!("/api/session/{id}"), None)

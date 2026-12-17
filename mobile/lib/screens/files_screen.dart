@@ -7,6 +7,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 
 import '../api/protocol.dart';
 import '../api/relay.dart';
+import '../widgets/app_states.dart';
 
 /// 文件浏览器：只读查看电脑端文件系统。
 /// 树形浏览目录，点文件预览内容（文本/图片）。
@@ -83,8 +84,7 @@ class _FilesScreenState extends State<FilesScreen> {
             hintText: '目录名称',
             hintStyle: const TextStyle(fontSize: 14),
             isDense: true,
-            border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8)),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
           ),
           onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
         ),
@@ -331,8 +331,7 @@ class _FilesScreenState extends State<FilesScreen> {
             Container(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
               decoration: const BoxDecoration(
-                border:
-                    Border(bottom: BorderSide(color: Color(0xFFF0F1F3))),
+                border: Border(bottom: BorderSide(color: Color(0xFF242835))),
               ),
               child: Row(
                 children: [
@@ -341,8 +340,8 @@ class _FilesScreenState extends State<FilesScreen> {
                     icon: const Icon(Icons.arrow_upward, size: 18),
                     onPressed: _parent.isEmpty ? null : _goUp,
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                        minWidth: 32, minHeight: 32),
+                    constraints:
+                        const BoxConstraints(minWidth: 32, minHeight: 32),
                   ),
                   const SizedBox(width: 4),
                   Expanded(
@@ -350,7 +349,7 @@ class _FilesScreenState extends State<FilesScreen> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                            fontSize: 12, color: Color(0xFF57606A))),
+                            fontSize: 12, color: Color(0xFF8790A4))),
                   ),
                 ],
               ),
@@ -365,18 +364,15 @@ class _FilesScreenState extends State<FilesScreen> {
     if (_searchMode) {
       return _buildSearchBody();
     }
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return const AppLoadingState(label: '正在读取目录…');
     if (_error != null) {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text(_error!,
-            style: const TextStyle(color: Colors.red, fontSize: 13)),
-      );
+      return AppErrorState(message: _error!, onRetry: _load);
     }
     if (_entries.isEmpty) {
-      return const Center(
-        child: Text('空目录',
-            style: TextStyle(fontSize: 13, color: Color(0xFF8C959F))),
+      return const AppEmptyState(
+        icon: Icons.folder_open_outlined,
+        title: '空目录',
+        subtitle: '这个文件夹里还没有内容',
       );
     }
     return ListView.builder(
@@ -393,19 +389,21 @@ class _FilesScreenState extends State<FilesScreen> {
 
   Widget _buildSearchBody() {
     if (_searching) {
-      return const Center(child: CircularProgressIndicator());
+      return const AppLoadingState(label: '正在搜索…');
     }
     final query = _searchCtrl.text.trim();
     if (query.isEmpty) {
-      return const Center(
-        child: Text('输入关键词搜索当前目录下所有文件（含子目录）',
-            style: TextStyle(fontSize: 13, color: Color(0xFF8C959F))),
+      return const AppEmptyState(
+        icon: Icons.search,
+        title: '搜索文件',
+        subtitle: '输入关键词搜索当前目录下所有文件（含子目录）',
       );
     }
     if (_searchResults.isEmpty) {
-      return Center(
-        child: Text('没有找到匹配「$query」的文件',
-            style: const TextStyle(fontSize: 13, color: Color(0xFF8C959F))),
+      return AppEmptyState(
+        icon: Icons.search_off,
+        title: '没有找到匹配「$query」的文件',
+        subtitle: '换个关键词或切换到上一级目录试试',
       );
     }
     return ListView.builder(
@@ -415,7 +413,7 @@ class _FilesScreenState extends State<FilesScreen> {
           return const Padding(
             padding: EdgeInsets.all(12),
             child: Text('结果过多，已截断，请更精确搜索',
-                style: TextStyle(fontSize: 12, color: Color(0xFF8A6D1A))),
+                style: TextStyle(fontSize: 12, color: Color(0xFFD99A2B))),
           );
         }
         final e = _searchResults[i];
@@ -445,27 +443,24 @@ class _EntryTile extends StatelessWidget {
     return ListTile(
       dense: true,
       leading: Icon(
-        entry.isDir
-            ? Icons.folder_outlined
-            : Icons.insert_drive_file_outlined,
+        entry.isDir ? Icons.folder_outlined : Icons.insert_drive_file_outlined,
         size: 20,
-        color: entry.isDir
-            ? const Color(0xFF1F6FEB)
-            : const Color(0xFF8C959F),
+        color: entry.isDir ? const Color(0xFF4F7CFF) : const Color(0xFF6B7385),
       ),
       title: Text(entry.name,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 14)),
       subtitle: Text(
-        entry.isDir ? (showFullPath ? entry.path : '文件夹') : _formatSize(entry.size),
+        entry.isDir
+            ? (showFullPath ? entry.path : '文件夹')
+            : _formatSize(entry.size),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 11, color: Color(0xFF8C959F)),
+        style: const TextStyle(fontSize: 11, color: Color(0xFF6B7385)),
       ),
       trailing: entry.isDir
-          ? const Icon(Icons.chevron_right,
-              size: 18, color: Color(0xFFB9C3CD))
+          ? const Icon(Icons.chevron_right, size: 18, color: Color(0xFF3A4054))
           : null,
       onTap: onTap,
     );
@@ -516,9 +511,12 @@ class _FilePreviewPageState extends State<_FilePreviewPage> {
       _error = null;
     });
     try {
-      final r = await widget.app.cmd(widget.device.id, 'GET',
+      final r = await widget.app.cmd(
+          widget.device.id,
+          'GET',
           '/file?path=${Uri.encodeQueryComponent(widget.entry.path)}',
-          null, const Duration(milliseconds: 30000));
+          null,
+          const Duration(milliseconds: 30000));
       if (!r.ok) throw ApiError(r.error ?? '读取文件失败');
       final d = r.data as Map<String, dynamic>;
       if (!mounted) return;
@@ -565,19 +563,15 @@ class _FilePreviewPageState extends State<_FilePreviewPage> {
   }
 
   Widget _buildBody() {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return const AppLoadingState(label: '正在加载文件…');
     if (_error != null) {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text(_error!,
-            style: const TextStyle(color: Colors.red, fontSize: 13)),
-      );
+      return AppErrorState(message: _error!, onRetry: _load);
     }
     if (_kind == 'image') {
       if (_imageBytes == null) {
         return const Center(
           child: Text('图片过大，无法预览',
-              style: TextStyle(fontSize: 13, color: Color(0xFF8C959F))),
+              style: TextStyle(fontSize: 13, color: Color(0xFF6B7385))),
         );
       }
       return InteractiveViewer(
@@ -593,10 +587,10 @@ class _FilePreviewPageState extends State<_FilePreviewPage> {
         if (_truncated)
           Container(
             width: double.infinity,
-            color: const Color(0xFFFFF8E1),
+            color: const Color(0xFF241C0E),
             padding: const EdgeInsets.all(8),
             child: Text('文件较大，已截断显示前部分内容（共 ${_formatSize(widget.entry.size)}）',
-                style: const TextStyle(fontSize: 12, color: Color(0xFF8A6D00))),
+                style: const TextStyle(fontSize: 12, color: Color(0xFFD99A2B))),
           ),
         Expanded(
           child: _isMarkdown
@@ -608,43 +602,43 @@ class _FilePreviewPageState extends State<_FilePreviewPage> {
                       p: const TextStyle(
                           fontSize: 14.5,
                           height: 1.55,
-                          color: Color(0xFF1F2328)),
+                          color: Color(0xFFE9ECF3)),
                       h1: const TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF1F2328)),
+                          color: Color(0xFFE9ECF3)),
                       h2: const TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF1F2328)),
+                          color: Color(0xFFE9ECF3)),
                       h3: const TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF1F2328)),
+                          color: Color(0xFFE9ECF3)),
                       strong: const TextStyle(
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF1F2328)),
+                          color: Color(0xFFE9ECF3)),
                       a: const TextStyle(
-                          color: Color(0xFF1F6FEB),
+                          color: Color(0xFF4F7CFF),
                           decoration: TextDecoration.underline),
                       code: const TextStyle(
                           fontSize: 12.5,
                           fontFamily: 'monospace',
-                          color: Color(0xFF24292F),
-                          backgroundColor: Color(0xFFE8ECF0)),
+                          color: Color(0xFFE9ECF3),
+                          backgroundColor: Color(0xFF1D2130)),
                       codeblockDecoration: BoxDecoration(
                         color: const Color(0xFF0D1117),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       codeblockPadding: const EdgeInsets.all(10),
                       blockquoteDecoration: BoxDecoration(
-                        color: const Color(0xFFE8ECF0),
+                        color: const Color(0xFF1D2130),
                         borderRadius: BorderRadius.circular(6),
                       ),
-                      blockquote: const TextStyle(color: Color(0xFF57606A)),
+                      blockquote: const TextStyle(color: Color(0xFF8790A4)),
                       horizontalRuleDecoration: const BoxDecoration(
                         border:
-                            Border(top: BorderSide(color: Color(0xFFD0D7DE))),
+                            Border(top: BorderSide(color: Color(0xFF242835))),
                       ),
                     ),
                   ),

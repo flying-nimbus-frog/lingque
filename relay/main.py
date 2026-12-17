@@ -1,15 +1,19 @@
 import asyncio
+import hashlib
 import json
 import logging
+import mimetypes
 import os
 import secrets
 import time
+from urllib.parse import unquote
 
 import db
 import dotenv
 import mailer
 import apns
 import pages
+import voice_asr
 from auth import (
     create_one_time_token,
     create_token,
@@ -20,7 +24,7 @@ from auth import (
 )
 from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from hub import hub
 from pydantic import BaseModel
 from ratelimit import RateLimiter
@@ -31,6 +35,7 @@ log = logging.getLogger("relay")
 
 app = FastAPI(title="Lingque Relay", version="2.1.0")
 app.include_router(sub_router)
+app.include_router(voice_asr.router)
 
 # 开发/Web 调试用 CORS（RELAY_CORS=1 开启；手机原生 App 不受 CORS 限制）
 if os.environ.get("RELAY_CORS") == "1":
@@ -47,6 +52,12 @@ HEARTBEAT_TIMEOUT = 90  # 秒，超过视为离线
 FREE_DEVICE_LIMIT = 10000   # 免费套餐可绑定的设备数（开发期放开限制）
 
 PLAN_SECRET = os.environ.get("RELAY_PLAN_SECRET", "")
+ATTACHMENT_DIR = os.environ.get("RELAY_ATTACHMENT_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "attachments"
+)
+ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024  # 单文件 20MB
+ATTACHMENT_TTL_SEC = 30 * 24 * 3600      # 默认保留 30 天
+
 PAIRING_TTL_SEC = 600   # 配对码有效期
 PAIRING_MAX_TRIES = 3   # 配对码最多尝试次数
 
@@ -84,9 +95,25 @@ async def _subs_expiry_guard() -> None:
             log.exception("subs expiry guard error")
 
 
+async def _attachments_cleanup_guard() -> None:
+    while True:
+        try:
+            cutoff = int(time.time() * 1000) - ATTACHMENT_TTL_SEC * 1000
+            for att in db.expired_attachments(cutoff):
+                try:
+                    os.remove(os.path.join(ATTACHMENT_DIR, att["user_id"], att["id"]))
+                except OSError:
+                    pass
+                db.delete_attachment(att["id"])
+        except Exception:
+            log.exception("attachments cleanup error")
+        await asyncio.sleep(3600)
+
+
 @app.on_event("startup")
 async def _startup() -> None:
     asyncio.create_task(_subs_expiry_guard())
+    asyncio.create_task(_attachments_cleanup_guard())
 
 
 # ---------- Pydantic 模型 ----------
@@ -224,6 +251,91 @@ def _require_sub(user: dict) -> None:
     """手机远控必须已订阅；未订阅时禁止出配对码/配对激活。"""
     if not _is_subscribed(user):
         raise HTTPException(403, "Subscription required. Please subscribe on the desktop app.")
+
+
+# ---------- 附件 ----------
+
+def _safe_attachment_name(raw: str) -> str:
+    name = unquote(raw or "").strip().replace("\\", "/").split("/")[-1]
+    name = "".join(ch for ch in name if ch.isprintable() and ch not in '\r\n"<>|')
+    return name[:180] or "attachment"
+
+
+def _attachment_path(user_id: str, att_id: str) -> str:
+    return os.path.join(ATTACHMENT_DIR, user_id, att_id)
+
+
+@app.post("/api/attachments")
+async def api_attachment_upload(
+    request: Request,
+    authorization: str | None = Header(None),
+):
+    """手机端/桌面端上传附件（原始二进制 body）。"""
+    user = _require_user(authorization)
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > ATTACHMENT_MAX_BYTES:
+        raise HTTPException(413, "Attachment too large (max 20MB)")
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "Attachment is empty")
+    if len(data) > ATTACHMENT_MAX_BYTES:
+        raise HTTPException(413, "Attachment too large (max 20MB)")
+    name = _safe_attachment_name(request.headers.get("x-file-name", ""))
+    mime = (
+        request.headers.get("x-mime-type")
+        or mimetypes.guess_type(name)[0]
+        or "application/octet-stream"
+    )
+    if len(mime) > 120 or "/" not in mime:
+        mime = "application/octet-stream"
+    att_id = f"att_{secrets.token_hex(12)}"
+    user_dir = os.path.join(ATTACHMENT_DIR, user["id"])
+    os.makedirs(user_dir, exist_ok=True)
+    path = os.path.join(user_dir, att_id)
+    with open(path, "wb") as f:
+        f.write(data)
+    sha = hashlib.sha256(data).hexdigest()
+    db.create_attachment(att_id, user["id"], name, mime, len(data), sha)
+    return {
+        "id": att_id,
+        "name": name,
+        "mime": mime,
+        "size": len(data),
+        "sha256": sha,
+    }
+
+
+@app.get("/api/attachments/{att_id}")
+async def api_attachment_download(
+    att_id: str,
+    authorization: str | None = Header(None),
+):
+    """下载/预览附件（登录账号隔离）。"""
+    user = _require_user(authorization)
+    att = db.get_attachment(att_id)
+    if not att or att["user_id"] != user["id"]:
+        raise HTTPException(404, "Attachment not found")
+    path = _attachment_path(user["id"], att_id)
+    if not os.path.isfile(path):
+        raise HTTPException(404, "Attachment file missing")
+    return FileResponse(path, media_type=att["mime"], filename=att["name"])
+
+
+@app.delete("/api/attachments/{att_id}")
+async def api_attachment_delete(
+    att_id: str,
+    authorization: str | None = Header(None),
+):
+    user = _require_user(authorization)
+    att = db.get_attachment(att_id)
+    if not att or att["user_id"] != user["id"]:
+        raise HTTPException(404, "Attachment not found")
+    try:
+        os.remove(_attachment_path(user["id"], att_id))
+    except OSError:
+        pass
+    db.delete_attachment(att_id, user["id"])
+    return {"ok": True}
 
 
 @app.post("/api/push/register")
@@ -644,6 +756,11 @@ async def ws_device(ws: WebSocket):
                     body = user_text if user_text else f"Agent 请求执行: {tool}"
                     for tkn in db.list_push_tokens(device["user_id"]):
                         asyncio.create_task(_send_push(tkn, title, body))
+                elif ev_type == "question.asked":
+                    props = ev.get("properties") or {}
+                    body = props.get("title") or "OpenCode 需要你回答问题"
+                    for tkn in db.list_push_tokens(device["user_id"]):
+                        asyncio.create_task(_send_push(tkn, "需要你回答问题", body))
                 elif ev_type == "session.idle":
                     # 任务完成提醒（前台不弹横幅，仅后台/锁屏提醒）
                     for tkn in db.list_push_tokens(device["user_id"]):

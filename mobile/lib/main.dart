@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 
 import 'api/relay.dart';
-import 'screens/home_shell.dart';
+import 'screens/workbench_screen.dart';
 import 'screens/login_screen.dart';
 import 'store/session_store.dart';
+import 'store/voice_input_prefs.dart';
+import 'theme/lingque_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   _installErrorHandlers();
   final saved = await SessionStore.load();
+  await VoiceInputPrefs.ensureLoaded();
   runApp(OpenCodeRemoteApp(saved: saved));
 }
 
@@ -31,31 +34,32 @@ class AppErrorView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final err = details.exception;
-    final brief = err is Error ? err.toString().split('\n').first : err.toString();
+    final brief =
+        err is Error ? err.toString().split('\n').first : err.toString();
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: const Color(0xFFFDECEC),
+      color: const Color(0xFF15171E),
       alignment: Alignment.center,
       padding: const EdgeInsets.symmetric(horizontal: 24),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.error_outline, size: 32, color: Color(0xFFCF222E)),
+          const Icon(Icons.error_outline, size: 32, color: Color(0xFFE5544B)),
           const SizedBox(height: 8),
           const Text('界面出错，请反馈此信息',
               style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
-                  color: Color(0xFFCF222E))),
+                  color: Color(0xFFE5544B))),
           const SizedBox(height: 8),
           Text(
             brief,
             maxLines: 8,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-                fontSize: 12, height: 1.5, color: Color(0xFF57606A)),
+                fontSize: 12, height: 1.5, color: Color(0xFF8790A4)),
           ),
           const SizedBox(height: 6),
           if (details.stack != null)
@@ -64,11 +68,11 @@ class AppErrorView extends StatelessWidget {
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                  fontSize: 10, height: 1.4, color: Color(0xFF8C959F)),
+                  fontSize: 10, height: 1.4, color: Color(0xFF6B7385)),
             ),
           const SizedBox(height: 10),
           const Text('点击右上角刷新或退出重试；若反复出现请截图反馈',
-              style: TextStyle(fontSize: 11, color: Color(0xFF8C959F))),
+              style: TextStyle(fontSize: 11, color: Color(0xFF6B7385))),
         ],
       ),
     );
@@ -100,12 +104,13 @@ Future<void> afterLoginAndEnterHome(RelayApp app) async {
   } catch (e) {
     debugPrint('[afterLogin] login connect 失败: $e');
   }
-  debugPrint('[afterLogin] navigator state null? ${navigatorKey.currentState == null}');
+  debugPrint(
+      '[afterLogin] navigator state null? ${navigatorKey.currentState == null}');
   await navigatorKey.currentState!.pushAndRemoveUntil(
-    MaterialPageRoute(builder: (_) => HomeShell(app: app)),
+    MaterialPageRoute(builder: (_) => WorkbenchScreen(app: app)),
     (_) => false,
   );
-  debugPrint('[afterLogin] pushed HomeShell');
+  debugPrint('[afterLogin] pushed Workbench');
 }
 
 class OpenCodeRemoteApp extends StatelessWidget {
@@ -118,12 +123,12 @@ class OpenCodeRemoteApp extends StatelessWidget {
       title: '灵雀 Lingque',
       debugShowCheckedModeBanner: false,
       navigatorKey: navigatorKey,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1F6FEB)),
-        useMaterial3: true,
-      ),
+      theme: buildLingqueTheme(),
+      darkTheme: buildLingqueTheme(),
+      themeMode: ThemeMode.dark,
       home: saved == null
-          ? const LoginScreen(savedUrl: null, onLoggedIn: afterLoginAndEnterHome)
+          ? const LoginScreen(
+              savedUrl: null, onLoggedIn: afterLoginAndEnterHome)
           : FutureBuilder(
               future: _restore(saved!),
               builder: (context, snapshot) {
@@ -133,9 +138,10 @@ class OpenCodeRemoteApp extends StatelessWidget {
                       onLoggedIn: afterLoginAndEnterHome);
                 }
                 if (!snapshot.hasData) {
-                  return const Scaffold(body: Center(child: CircularProgressIndicator()));
+                  return const Scaffold(
+                      body: Center(child: CircularProgressIndicator()));
                 }
-                return HomeShell(app: snapshot.data as RelayApp);
+                return WorkbenchScreen(app: snapshot.data as RelayApp);
               },
             ),
     );

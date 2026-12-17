@@ -10,21 +10,49 @@ void main() {
     // 构造：user → assistant(text A) → assistant(text B) → assistant(text C)
     // 模拟新版 opencode step 拆分（每条消息 text 各一段）
     final items = <TurnMergeItem>[
-      (id: 'u1', role: 'user', turn: 'u:u1', parts: [
-        const Part(id: 'p0', type: 'text', text: '测试一下'),
-      ], time: 100),
-      (id: 'a1', role: 'assistant', turn: 'u:u1', parts: [
-        const Part(id: 'p1', type: 'step-start', text: ''),
-        const Part(id: 'p2', type: 'text', text: '第一段内容。'),
-      ], time: 110),
-      (id: 'a2', role: 'assistant', turn: 'u:u1', parts: [
-        const Part(id: 'p3', type: 'step-start', text: ''),
-        const Part(id: 'p4', type: 'text', text: '第二段内容。'),
-      ], time: 120),
-      (id: 'a3', role: 'assistant', turn: 'u:u1', parts: [
-        const Part(id: 'p5', type: 'text', text: '第三段内容。'),
-        const Part(id: 'p6', type: 'tool', tool: 'bash', state: {'status': 'completed'}),
-      ], time: 130),
+      (
+        id: 'u1',
+        role: 'user',
+        turn: 'u:u1',
+        parts: [
+          const Part(id: 'p0', type: 'text', text: '测试一下'),
+        ],
+        time: 100
+      ),
+      (
+        id: 'a1',
+        role: 'assistant',
+        turn: 'u:u1',
+        parts: [
+          const Part(id: 'p1', type: 'step-start', text: ''),
+          const Part(id: 'p2', type: 'text', text: '第一段内容。'),
+        ],
+        time: 110
+      ),
+      (
+        id: 'a2',
+        role: 'assistant',
+        turn: 'u:u1',
+        parts: [
+          const Part(id: 'p3', type: 'step-start', text: ''),
+          const Part(id: 'p4', type: 'text', text: '第二段内容。'),
+        ],
+        time: 120
+      ),
+      (
+        id: 'a3',
+        role: 'assistant',
+        turn: 'u:u1',
+        parts: [
+          const Part(id: 'p5', type: 'text', text: '第三段内容。'),
+          const Part(
+              id: 'p6',
+              type: 'tool',
+              tool: 'bash',
+              state: {'status': 'completed'}),
+        ],
+        time: 130
+      ),
     ];
     final merged = mergeTurnAssistantTexts(items);
 
@@ -46,18 +74,42 @@ void main() {
 
   test('不同 userId（user 隔断）不合并', () {
     final items = <TurnMergeItem>[
-      (id: 'u1', role: 'user', turn: 'u:u1', parts: [
-        const Part(id: 'p0', type: 'text', text: 'q1'),
-      ], time: 1),
-      (id: 'a1', role: 'assistant', turn: 'u:u1', parts: [
-        const Part(id: 'p1', type: 'text', text: '答1'),
-      ], time: 2),
-      (id: 'u2', role: 'user', turn: 'u:u2', parts: [
-        const Part(id: 'p2', type: 'text', text: 'q2'),
-      ], time: 3),
-      (id: 'a2', role: 'assistant', turn: 'u:u2', parts: [
-        const Part(id: 'p3', type: 'text', text: '答2'),
-      ], time: 4),
+      (
+        id: 'u1',
+        role: 'user',
+        turn: 'u:u1',
+        parts: [
+          const Part(id: 'p0', type: 'text', text: 'q1'),
+        ],
+        time: 1
+      ),
+      (
+        id: 'a1',
+        role: 'assistant',
+        turn: 'u:u1',
+        parts: [
+          const Part(id: 'p1', type: 'text', text: '答1'),
+        ],
+        time: 2
+      ),
+      (
+        id: 'u2',
+        role: 'user',
+        turn: 'u:u2',
+        parts: [
+          const Part(id: 'p2', type: 'text', text: 'q2'),
+        ],
+        time: 3
+      ),
+      (
+        id: 'a2',
+        role: 'assistant',
+        turn: 'u:u2',
+        parts: [
+          const Part(id: 'p3', type: 'text', text: '答2'),
+        ],
+        time: 4
+      ),
     ];
     final merged = mergeTurnAssistantTexts(items);
     expect(merged[1], isNot(same(merged[3])));
@@ -67,12 +119,24 @@ void main() {
 
   test('多会话（turn 不同）的同角色消息不合并', () {
     final items = <TurnMergeItem>[
-      (id: 's1|a1', role: 'assistant', turn: 's1|u:x', parts: [
-        const Part(id: 'p1', type: 'text', text: '会话1 内容'),
-      ], time: 1),
-      (id: 's2|a2', role: 'assistant', turn: 's2|u:y', parts: [
-        const Part(id: 'p2', type: 'text', text: '会话2 内容'),
-      ], time: 2),
+      (
+        id: 's1|a1',
+        role: 'assistant',
+        turn: 's1|u:x',
+        parts: [
+          const Part(id: 'p1', type: 'text', text: '会话1 内容'),
+        ],
+        time: 1
+      ),
+      (
+        id: 's2|a2',
+        role: 'assistant',
+        turn: 's2|u:y',
+        parts: [
+          const Part(id: 'p2', type: 'text', text: '会话2 内容'),
+        ],
+        time: 2
+      ),
     ];
     final merged = mergeTurnAssistantTexts(items);
     expect(merged[0], isNot(same(merged[1])));
@@ -82,10 +146,20 @@ void main() {
 
   test('纯工具/思考消息不产生气泡（起点仍为原消息）', () {
     final items = <TurnMergeItem>[
-      (id: 'a1', role: 'assistant', turn: 'u:u1', parts: [
-        const Part(id: 'p1', type: 'step-start', text: ''),
-        const Part(id: 'p2', type: 'tool', tool: 'bash', state: {'status': 'running'}),
-      ], time: 1),
+      (
+        id: 'a1',
+        role: 'assistant',
+        turn: 'u:u1',
+        parts: [
+          const Part(id: 'p1', type: 'step-start', text: ''),
+          const Part(
+              id: 'p2',
+              type: 'tool',
+              tool: 'bash',
+              state: {'status': 'running'}),
+        ],
+        time: 1
+      ),
     ];
     final merged = mergeTurnAssistantTexts(items);
     expect(merged[0]!.parts.any((p) => p.type == 'text'), isFalse);

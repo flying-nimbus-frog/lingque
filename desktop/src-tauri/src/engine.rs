@@ -271,19 +271,21 @@ pub async fn run(app: AppHandle, store: Arc<Store>, opencode: Arc<Mutex<OpenCode
                             let _ = app.emit("agent-event", &ev);
                             // 缓存待审批权限：手机端错过提醒后可通过 /agent/permissions 补授权
                             let et = ev.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                            if et == "permission.asked" {
+                            if et == "permission.asked" || et == "question.asked" {
                                 let sid = ev.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null);
                                 let pid = ev.pointer("/properties/id").cloned().unwrap_or(Value::Null);
                                 let mut perms = PENDING_PERMS.lock().unwrap();
                                 perms.retain(|p| {
-                                    p.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null) != sid
+                                    p.get("type").and_then(|t| t.as_str()) != Some(et)
+                                        || p.pointer("/properties/sessionID").cloned().unwrap_or(Value::Null) != sid
                                         || p.pointer("/properties/id").cloned().unwrap_or(Value::Null) != pid
                                 });
                                 perms.push(ev.clone());
-                                if perms.len() > 10 {
+                                if perms.len() > 20 {
                                     perms.remove(0);
                                 }
-                            } else if et == "permission.replied" {
+                            } else if et == "permission.replied" || et == "question.replied" {
+                                // 缓存里是 *.asked 事件，replied 事件 id 与对应 asked 相同，按 id 移除
                                 let pid = ev.pointer("/properties/id").cloned().unwrap_or(Value::Null);
                                 let mut perms = PENDING_PERMS.lock().unwrap();
                                 perms.retain(|p| {
@@ -394,9 +396,10 @@ async fn handle_relay_msg(
                 .get("error")
                 .and_then(|e| e.as_str())
                 .unwrap_or("");
-            // 权限答复指令（成功，或已被等价的未处理 404）之后：清理待审批缓存，避免卡片过期再补授权
-            if method == "POST" {
-                if let Some((sid, pid)) = parse_permission_reply_path(&path_clean) {
+            // 权限/问题答复指令（成功，或已被等价的未处理 404/409）之后：
+            // 清理待审批/待回答缓存，避免卡片过期后又被 /agent/* 补回来。
+            if ok || is_prompt_gone(&err) {
+                if let Some((sid, pid)) = parse_prunable_prompt_path(&path_clean) {
                     prune_pending_perm(&sid, &pid);
                 }
             }
@@ -414,15 +417,35 @@ async fn handle_relay_msg(
     }
 }
 
-/// 解析权限答复指令路径 `/session/{sid}/permissions/{pid}`
-fn parse_permission_reply_path(path: &str) -> Option<(String, String)> {
+/// 解析会结束待确认项的指令路径：
+/// - `/session/{sid}/permissions/{pid}`（权限答复）
+/// - `/session/{sid}/questions/{fid}`（取消问题）与 `.../{fid}/answer`（提交问题）
+fn parse_prunable_prompt_path(path: &str) -> Option<(String, String)> {
     let p = path.split('?').next().unwrap_or(path);
     let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.len() == 4 && parts[0] == "session" && parts[2] == "permissions" {
-        Some((parts[1].to_string(), parts[3].to_string()))
-    } else {
-        None
+    match parts.as_slice() {
+        ["session", sid, "permissions", pid] => {
+            Some((sid.to_string(), pid.to_string()))
+        }
+        ["session", sid, "questions", fid] => {
+            Some((sid.to_string(), fid.to_string()))
+        }
+        ["session", sid, "questions", fid, "answer"] => {
+            Some((sid.to_string(), fid.to_string()))
+        }
+        _ => None,
     }
+}
+
+/// 目标已不存在的错误：同样视为该项已被处理，应清理缓存。
+fn is_prompt_gone(err: &str) -> bool {
+    let e = err.to_lowercase();
+    e.contains("not found")
+        || e.contains("already settled")
+        || e.contains("formnotfound")
+        || e.contains("formalreadysettled")
+        || e.contains("404")
+        || e.contains("409")
 }
 
 /// 从待审批缓存移除指定权限（权限已被答复，或 opencode 已不认它（404 同样视为已处理））
@@ -484,22 +507,20 @@ pub async fn local_request(
     {
         return custom_command(opencode, method, path, body, store).await;
     }
-    // 首次消息自动命名会话（无需手动起名）
-    if path_clean.ends_with("/prompt_async") {
+    // 手机端消息带附件：先从 Relay 下载到本机，再把本机路径注入 prompt 文本
+    let mut body = body;
+    if method.eq_ignore_ascii_case("POST") && path_clean.ends_with("/prompt_async") {
         let sid = path_clean
             .trim_start_matches("/session/")
             .trim_end_matches("/prompt_async");
-        let text = body
-            .as_ref()
-            .and_then(|b| b.get("parts"))
-            .and_then(|p| p.as_array())
-            .and_then(|a| a.first())
-            .and_then(|p| p.get("text"))
-            .and_then(|t| t.as_str())
-            .unwrap_or("")
-            .to_string();
+        let title_text = prompt_title_text(&body);
+        if let Some(b) = body.as_mut() {
+            hydrate_attachments(store, b).await?;
+        }
         let s = store.get();
-        maybe_auto_title(opencode, sid, &text, s.opencode_model.clone(), s.opencode_variant.clone()).await;
+        if !title_text.trim().is_empty() {
+            maybe_auto_title(opencode, sid, &title_text, s.opencode_model.clone(), s.opencode_variant.clone()).await;
+        }
     }
     let s = store.get();
     opencode_request(
@@ -511,6 +532,143 @@ pub async fn local_request(
         s.opencode_variant.clone(),
     )
     .await
+}
+
+fn attachments_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(home_dir())
+        .join(".lingque")
+        .join("attachments")
+}
+
+fn safe_file_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let cleaned: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+        .take(80)
+        .collect();
+    let trimmed = cleaned.trim().trim_start_matches('.');
+    if trimmed.is_empty() {
+        "attachment".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn prompt_title_text(body: &Option<Value>) -> String {
+    body.as_ref()
+        .and_then(|b| b.get("parts"))
+        .and_then(|p| p.as_array())
+        .map(|arr| {
+            let texts: Vec<String> = arr
+                .iter()
+                .filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("text"))
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            if !texts.is_empty() {
+                return texts.join(" ");
+            }
+            arr.iter()
+                .find_map(|p| {
+                    let a = p.get("attachment").unwrap_or(p);
+                    if p.get("type").and_then(|t| t.as_str()) != Some("text") {
+                        a.get("name").and_then(|n| n.as_str()).map(|s| s.to_string())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+}
+
+/// 把 body.parts 里的 attachment part 从 Relay 下载到本机，替换为文本路径引用。
+async fn hydrate_attachments(store: &Arc<Store>, body: &mut Value) -> Result<(), String> {
+    let Some(parts) = body.get("parts").and_then(|p| p.as_array()).cloned() else {
+        return Ok(());
+    };
+    let mut kept: Vec<Value> = Vec::new();
+    let mut refs: Vec<Value> = Vec::new();
+    let mut any = false;
+    for part in parts {
+        let ptype = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if !matches!(ptype, "attachment" | "file" | "image") {
+            kept.push(part);
+            continue;
+        }
+        any = true;
+        let att = part.get("attachment").unwrap_or(&part);
+        let id = att
+            .get("id")
+            .and_then(|v| v.as_str())
+            .or_else(|| part.get("id").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        let raw_name = att
+            .get("name")
+            .and_then(|v| v.as_str())
+            .or_else(|| att.get("filename").and_then(|v| v.as_str()))
+            .unwrap_or("attachment");
+        let name = safe_file_name(raw_name);
+        let mime = att
+            .get("mime")
+            .and_then(|v| v.as_str())
+            .unwrap_or("application/octet-stream");
+        if let Some(existing) = att.get("path").and_then(|v| v.as_str()) {
+            if !existing.is_empty() && std::path::Path::new(existing).is_file() {
+                refs.push(json!({
+                    "type": "text",
+                    "text": format!("[附件: {name} ({mime})]\n本机路径: {existing}\n"),
+                }));
+                continue;
+            }
+        }
+        if !id.starts_with("att_") {
+            return Err(format!("附件缺少有效 id: {name}"));
+        }
+        let s = store.get();
+        if s.token.is_empty() {
+            return Err("未登录，无法下载附件".into());
+        }
+        let url = format!("{}/api/attachments/{}", s.http_base(), id);
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|e| format!("下载附件失败: {e}"))?;
+        let res = client
+            .get(&url)
+            .bearer_auth(&s.token)
+            .send()
+            .await
+            .map_err(|e| format!("下载附件失败: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("下载附件失败 HTTP {}", res.status().as_u16()));
+        }
+        let bytes = res
+            .bytes()
+            .await
+            .map_err(|e| format!("读取附件失败: {e}"))?;
+        let dir = attachments_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建附件目录失败: {e}"))?;
+        let file_path = dir.join(format!("{}_{}", &id[..id.len().min(24)], name));
+        std::fs::write(&file_path, &bytes).map_err(|e| format!("保存附件失败: {e}"))?;
+        let path_str = file_path.to_string_lossy().to_string();
+        refs.push(json!({
+            "type": "text",
+            "text": format!(
+                "[附件: {name} ({mime}, {} bytes)]\n本机路径: {path_str}\n",
+                bytes.len()
+            ),
+        }));
+    }
+    if any {
+        if let Some(obj) = body.as_object_mut() {
+            kept.extend(refs);
+            obj.insert("parts".into(), Value::Array(kept));
+        }
+    }
+    Ok(())
 }
 
 /// 指令转发到外部 opencode 服务（用户自行运行的实例）
@@ -651,10 +809,27 @@ async fn custom_command(
             "url": url,
         }));
     }
-    // 待审批权限缓存（手机端错过提醒后补授权用）
+    // 待审批权限缓存（手机端错过提醒后补授权用；不含问题表单）
     if m == "GET" && path == "/agent/permissions" {
-        let perms = PENDING_PERMS.lock().unwrap().clone();
+        let perms: Vec<Value> = PENDING_PERMS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("permission.asked"))
+            .cloned()
+            .collect();
         return Ok(json!({"permissions": perms}));
+    }
+    // 待回答的问题表单缓存（手机端错过事件/离线恢复后补答用）
+    if m == "GET" && path == "/agent/questions" {
+        let questions: Vec<Value> = PENDING_PERMS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("question.asked"))
+            .cloned()
+            .collect();
+        return Ok(json!({"questions": questions}));
     }
     // 可用模型列表（手机端模型选择器用）
     if m == "GET" && path == "/agent/models" {
@@ -899,7 +1074,8 @@ fn read_file(path: &str) -> Result<Value, String> {
         .unwrap_or_else(|| path.to_string());
 
     const TEXT_MAX: u64 = 512 * 1024; // 文本预览上限 512KB
-    const IMG_MAX: u64 = 8 * 1024 * 1024; // 图片预览上限 8MB
+    const IMG_MAX: u64 = 10 * 1024 * 1024; // 图片/二进制上限 10MB
+    const BIN_MAX: u64 = 10 * 1024 * 1024;
 
     // 扩展名判断类型
     let ext = p
@@ -910,6 +1086,45 @@ fn read_file(path: &str) -> Result<Value, String> {
         ext.as_str(),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "heic"
     );
+    let is_text = matches!(
+        ext.as_str(),
+        "txt" | "md" | "markdown" | "json" | "yaml" | "yml" | "toml" | "xml" | "csv"
+            | "log" | "ini" | "conf" | "js" | "ts" | "tsx" | "jsx" | "dart" | "py"
+            | "rs" | "go" | "java" | "kt" | "swift" | "c" | "h" | "cpp" | "hpp"
+            | "css" | "scss" | "html" | "sh" | "zsh" | "sql" | "env" | "gitignore"
+    );
+
+    if !is_image && !is_text {
+        // 二进制附件（PDF / 文档 / 压缩包等）：base64 返回，供手机展示/下载
+        if size > BIN_MAX {
+            return Ok(json!({
+                "path": path, "name": name, "size": size, "kind": "binary",
+                "mime": "application/octet-stream", "content": "", "truncated": true,
+            }));
+        }
+        use std::io::Read;
+        let mut f = std::fs::File::open(p).map_err(|e| format!("读取失败: {e}"))?;
+        let mut buf = vec![0u8; size as usize];
+        f.read_exact(&mut buf).map_err(|e| format!("读取失败: {e}"))?;
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+        let mime = match ext.as_str() {
+            "pdf" => "application/pdf",
+            "zip" => "application/zip",
+            "gz" => "application/gzip",
+            "doc" => "application/msword",
+            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xls" => "application/vnd.ms-excel",
+            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "ppt" => "application/vnd.ms-powerpoint",
+            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            _ => "application/octet-stream",
+        };
+        return Ok(json!({
+            "path": path, "name": name, "size": size, "kind": "binary",
+            "mime": mime, "content": b64, "truncated": false,
+        }));
+    }
 
     // 图片超过上限：不返回内容（手机端提示文件过大）
     if size > IMG_MAX && is_image {
@@ -963,4 +1178,33 @@ fn read_file(path: &str) -> Result<Value, String> {
         "path": path, "name": name, "size": size, "kind": "text",
         "content": text, "truncated": truncated,
     }))
+}
+
+#[cfg(test)]
+mod prompt_path_tests {
+    use super::*;
+
+    #[test]
+    fn parses_permission_and_question_paths() {
+        assert_eq!(
+            parse_prunable_prompt_path("/session/s1/permissions/per_1"),
+            Some(("s1".into(), "per_1".into()))
+        );
+        assert_eq!(
+            parse_prunable_prompt_path("/session/s1/questions/frm_1/answer"),
+            Some(("s1".into(), "frm_1".into()))
+        );
+        assert_eq!(
+            parse_prunable_prompt_path("/session/s1/questions/frm_1?x=1"),
+            Some(("s1".into(), "frm_1".into()))
+        );
+        assert_eq!(parse_prunable_prompt_path("/session/s1/prompt_async"), None);
+    }
+
+    #[test]
+    fn detects_gone_errors() {
+        assert!(is_prompt_gone("HTTP 404 /session/s/questions/f (Question request not found)"));
+        assert!(is_prompt_gone("409 Form already settled"));
+        assert!(!is_prompt_gone("连接超时"));
+    }
 }

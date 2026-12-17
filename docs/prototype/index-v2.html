@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>灵雀 Lingque · UI 原型 v2</title>
+<style>
+:root{
+  --bg:#08090c; --surface:#15171e; --surface-alt:#111319; --surface-high:#1d2130;
+  --line:#242835; --fg:#e9ecf3; --dim:#8790a4; --dim2:#6b7385;
+  --accent:#4f7cff; --accent2:#7c5cff;
+  --success:#35c07a; --warning:#d99a2b; --danger:#e5544b;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{
+  background:#0d0e12;color:var(--fg);
+  font:15px/1.55 -apple-system,"PingFang SC",system-ui,sans-serif;
+  display:flex;justify-content:center;min-height:100vh;padding:18px 0;
+}
+.phone{
+  width:390px;height:820px;background:var(--bg);border-radius:38px;overflow:hidden;
+  border:1px solid var(--line);box-shadow:0 30px 80px -20px #000;
+  display:flex;flex-direction:column;position:relative;
+}
+.status-bar{height:42px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 22px;font-size:12px;color:var(--fg);flex:0 0 auto}
+.topbar{display:flex;align-items:center;gap:8px;padding:6px 16px 10px;flex:0 0 auto;
+  border-bottom:1px solid var(--line)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--success)}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:3px 8px;
+  border-radius:99px;background:var(--surface);border:1px solid var(--line);color:var(--dim)}
+.chip.blue{color:var(--accent);border-color:#2a3b66;background:#16213d}
+.spacer{flex:1}
+.icon-btn{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;
+  color:var(--dim);font-size:14px;background:none;border:0;cursor:pointer}
+.page{flex:1;overflow-y:auto;padding:12px 14px;display:none;flex-direction:column;gap:6px}
+.page.on{display:flex}
+.page.pad{padding:16px}
+
+/* chat */
+.msg-time{font-size:10px;color:var(--dim2);text-align:center;margin:8px 0 2px}
+.meta-row{display:flex;align-items:center;gap:6px;margin-top:4px}
+.meta{font-size:11px;font-weight:600;color:var(--accent);background:#16213d;
+  border:1px solid #2a3b66;border-radius:8px;padding:3px 8px}
+.meta.amber{color:var(--warning);background:#241c0e;border-color:#453518}
+.meta-time{margin-left:auto;font-size:10px;color:var(--dim2)}
+.bubble{max-width:88%;padding:10px 14px;border-radius:16px;font-size:15px;line-height:1.5}
+.bubble.user{align-self:flex-end;background:linear-gradient(135deg,var(--accent),var(--accent2));
+  color:#fff;border-bottom-right-radius:4px}
+.bubble.ai{align-self:flex-start;background:var(--surface);border:1px solid var(--line);
+  border-bottom-left-radius:4px}
+.fold{align-self:flex-start;font-size:12px;color:var(--dim);margin-top:2px;cursor:pointer}
+.composer{flex:0 0 auto;border-top:1px solid var(--line);padding:10px 12px 14px;
+  display:flex;flex-direction:column;gap:8px}
+.context-row{display:flex;gap:6px;flex-wrap:wrap}
+.ctx-chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--dim);
+  background:var(--surface);border:1px solid var(--line);border-radius:99px;padding:3px 8px}
+.ctx-chip b{font-weight:500;color:var(--fg)}
+.ctx-chip i{font-style:normal;color:var(--dim2);margin-left:2px}
+.input-row{display:flex;gap:8px;align-items:flex-end}
+.input{flex:1;background:var(--surface);border:1px solid var(--line);border-radius:18px;
+  padding:10px 14px;font-size:14px;color:var(--dim)}
+.send{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;border:0;
+  border-radius:18px;padding:10px 16px;font-size:13px;font-weight:600}
+
+/* shared cards */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px}
+.card.alt{background:var(--surface-alt)}
+.row{display:flex;align-items:center;gap:10px}
+.avatar{width:54px;height:54px;border-radius:16px;display:grid;place-items:center;
+  font-size:22px;font-weight:700;color:#fff;position:relative;
+  background:linear-gradient(135deg,var(--accent),var(--accent2))}
+.avatar:after{content:"";position:absolute;right:-2px;bottom:-2px;width:14px;height:14px;
+  border-radius:50%;background:var(--success);border:2px solid var(--bg)}
+.name{font-size:15px;font-weight:600}
+.sub{font-size:12px;color:var(--dim)}
+.badge{font-size:10px;font-weight:700;letter-spacing:.08em;color:var(--dim);
+  border:1px solid var(--line);border-radius:99px;padding:4px 10px}
+.badge.pro{color:var(--accent);background:#16213d}
+.bar{height:6px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:4px}
+.group{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.item{display:flex;align-items:center;gap:12px;padding:13px 14px;font-size:14px}
+.item+.item{border-top:1px solid var(--line)}
+.item .ico{width:20px;text-align:center;color:var(--dim)}
+.item .right{margin-left:auto;font-size:12px;color:var(--dim)}
+.item.danger{color:var(--danger)}
+.switch{width:38px;height:22px;border-radius:99px;background:var(--accent);position:relative;margin-left:auto}
+.switch:after{content:"";position:absolute;right:2px;top:2px;width:18px;height:18px;
+  border-radius:50%;background:#fff}
+.switch.off{background:var(--surface-high)}
+.switch.off:after{left:2px;right:auto}
+.device-card{display:flex;align-items:center;gap:12px;padding:14px;
+  background:var(--surface);border:1px solid var(--line);border-radius:14px}
+.device-ico{width:40px;height:40px;border-radius:12px;background:var(--surface-alt);
+  border:1px solid var(--line);display:grid;place-items:center;color:var(--accent)}
+.dev-state{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--dim);margin-top:3px}
+.dev-state .dot{width:6px;height:6px}
+.ring{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;
+  font-size:10px;color:var(--accent);background:conic-gradient(var(--accent) 0 65%,var(--line) 0)}
+
+/* nav */
+.tabbar{flex:0 0 auto;display:flex;border-top:1px solid var(--line);background:var(--surface);
+  padding:6px 0 14px}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
+  font-size:11px;color:var(--dim);cursor:pointer;position:relative}
+.tab .ti{font-size:19px;line-height:1}
+.tab.on{color:var(--accent);font-weight:600}
+.tab .red{position:absolute;top:0;right:calc(50% - 16px);width:7px;height:7px;
+  border-radius:50%;background:var(--danger)}
+.foot{text-align:center;font-size:12px;color:var(--dim2);padding:10px 0}
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="status-bar"><span>9:41</span><span>灵雀 Lingque</span><span>5G ▮▮▮</span></div>
+  <div class="topbar">
+    <span class="dot"></span>
+    <span class="chip blue">qwen3-coder ▾</span>
+    <span class="chip">思考：高 ▾</span>
+    <span class="spacer"></span>
+    <span class="icon-btn">⊞</span>
+    <span class="icon-btn">◎</span>
+    <span class="icon-btn">⟳</span>
+  </div>
+
+  <!-- 会话 -->
+  <div class="page on" id="tab-chat">
+    <div class="msg-time">今天 10:24</div>
+    <div class="bubble user">把登录接口的重试逻辑加上指数退避，跑通测试。</div>
+    <div class="meta-row">
+      <span class="meta amber">💭 思考</span>
+      <span class="meta">🛠 工具×4</span>
+      <span class="meta-time">10:25</span>
+    </div>
+    <div class="bubble ai">已把 <b>auth/retry.ts</b> 的重试改为指数退避（1s / 2s / 4s），补充 3 个单测用例并全部通过。</div>
+    <div class="fold">▾ 展开全部</div>
+    <div class="meta-row">
+      <span class="meta amber">💭 思考</span>
+      <span class="meta">🛠 工具×12</span>
+      <span class="meta-time">10:31</span>
+    </div>
+    <div class="bubble ai">当前分支 main.cj 的改动集中在重试模块，没有发现回归。</div>
+    <div class="bubble user">给这个函数加一个超时上限。</div>
+  </div>
+
+  <!-- 设备 -->
+  <div class="page pad" id="tab-device" style="gap:12px">
+    <div class="card row">
+      <div class="ring">65%</div>
+      <div style="flex:1">
+        <div class="name">权限概览</div>
+        <div class="sub">已授权 7 · 待确认 2 · 已拒绝 1</div>
+      </div>
+      <div style="color:var(--dim2)">›</div>
+    </div>
+    <div class="device-card">
+      <div class="device-ico">🖥</div>
+      <div style="flex:1">
+        <div class="name">MacBook Pro</div>
+        <div class="dev-state"><span class="dot"></span>在线 · 延迟 18ms</div>
+      </div>
+      <div class="chip blue">主设备</div>
+    </div>
+    <div class="card">
+      <div class="row"><span class="name" style="font-size:13px">本月额度</span>
+        <span class="spacer"></span><span class="sub">0 / 1 台</span></div>
+      <div class="bar"><i style="width:24%"></i></div>
+    </div>
+    <div class="group">
+      <div class="item"><span class="ico">📸</span>远程截图<span class="right" style="color:var(--warning)">待授权</span></div>
+      <div class="item"><span class="ico">🔄</span>同步会话记录<span class="right">已授权</span></div>
+      <div class="item"><span class="ico">🗂</span>访问 ~/Documents<span class="right" style="color:var(--warning)">待确认</span></div>
+    </div>
+  </div>
+
+  <!-- 我的 -->
+  <div class="page pad" id="tab-me" style="gap:12px">
+    <div class="row">
+      <div class="avatar">D</div>
+      <div style="flex:1">
+        <div class="name">debug-89453@example.com</div>
+        <div class="sub">免费版</div>
+      </div>
+      <span class="badge">FREE</span>
+    </div>
+    <div class="card" style="background:linear-gradient(135deg,#15171e,#12172a)">
+      <div class="row"><span class="name" style="font-size:13px">设备额度</span>
+        <span class="spacer"></span><span class="sub">0 / 1</span></div>
+      <div class="bar"><i style="width:30%"></i></div>
+      <div class="row" style="margin-top:12px">
+        <span class="sub" style="flex:1">升级 Pro 可绑定更多电脑</span>
+        <span class="chip blue">升级 Pro</span>
+      </div>
+    </div>
+    <div class="group">
+      <div class="item"><span class="ico">🔔</span>推送通知<span class="switch"></span></div>
+      <div class="item"><span class="ico">🛡</span>数据与隐私<span class="right">已同意 ›</span></div>
+      <div class="item"><span class="ico">💬</span>问题反馈与建议<span class="right">›</span></div>
+      <div class="item"><span class="ico">🔐</span>授权与权限<span class="right">待确认 2 ›</span></div>
+    </div>
+    <div class="group">
+      <div class="item danger"><span class="ico">↩</span>退出登录</div>
+      <div class="item danger"><span class="ico">🗑</span>删除账号</div>
+    </div>
+    <div class="foot">灵雀 Lingque v0.1.0</div>
+  </div>
+
+  <div class="composer" id="composer">
+    <div class="context-row">
+      <span class="ctx-chip">📌 <b>main.cj</b><i>✕</i></span>
+      <span class="ctx-chip">🌿 <b>fix/fps</b><i>✕</i></span>
+    </div>
+    <div class="input-row">
+      <div class="input">给电脑上的 AI 下指令…</div>
+      <button class="send">发送</button>
+    </div>
+  </div>
+
+  <div class="tabbar">
+    <div class="tab on" data-tab="chat"><span class="ti">💬</span><span>会话</span></div>
+    <div class="tab" data-tab="device"><span class="ti">🖥</span><span>设备</span><span class="red"></span></div>
+    <div class="tab" data-tab="me"><span class="ti">👤</span><span>我的</span></div>
+  </div>
+</div>
+<script>
+const pages={chat:'tab-chat',device:'tab-device',me:'tab-me'};
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
+  document.querySelectorAll('.page').forEach(x=>x.classList.remove('on'));
+  t.classList.add('on');
+  document.getElementById(pages[t.dataset.tab]).classList.add('on');
+  document.getElementById('composer').style.display=t.dataset.tab==='chat'?'flex':'none';
+});
+</script>
+</body>
+</html>

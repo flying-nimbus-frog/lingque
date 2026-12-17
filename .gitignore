@@ -23,3 +23,11 @@ relay/relay.db*
 
 # Android 构建产物（gradle 输出；密钥在 ~/.secrets，勿入库）
 mobile/android/build/
+
+# 运维/私人资料（禁止提交）
+deploy/
+.git.bak/
+agent-harness-*.md
+docs/images/0.2.1/
+relay/AuthKey_*.p8
+*.mobileprovision

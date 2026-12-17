@@ -17,10 +17,10 @@
 
 ## 手机端构建与安装（iOS）
 
-- 产品名：`灵雀 Lingque`（包名 `net.zhileai.lingque`，个人 Team `YOUR_TEAM_ID`）。
+- 产品名：`灵雀 Lingque`（包名 `net.zhileai.lingque`；签名 Team 在本地 Xcode/CI 配置中填写，不写入仓库）。
 - 构建：`flutter analyze` 零问题后 `flutter build ios --release`。
 - **安装一律用升级式**（`xcrun devicectl device install app`，不卸载），否则登录态（shared_preferences）会丢；禁止自定义 uninstall 后再装。
-- **Apple Developer 个人付费账号**（$99/年，Team `YOUR_TEAM_ID`，邮箱 support@zhileai.net）——支持 TestFlight 与 App Store 上架能力；
+- **Apple Developer 付费账号**（Team 在本地/CI 签名配置中填写，不写入仓库）——支持 TestFlight 与 App Store 上架能力；
   安装包 profile 有效期为一年（非 7 天），到期需重新生成签名安装。
 
 ## 手机远控要点
@@ -48,8 +48,8 @@
 | 安装 | `rm -rf /Applications/Lingque.app && ditto desktop/src-tauri/target/release/bundle/macos/Lingque.app /Applications/Lingque.app`（用完整 `.app` 整包替换，`ditto` 保留签名/拓展属性；**勿**只替换 `Contents/MacOS/desktop`） |
 | 重启 | `pkill -f Lingque && open /Applications/Lingque.app` |
 | 排障文档 | 打包/白屏/`failed to run xattr` 等问题优先看 `docs/DESKTOP-TROUBLESHOOTING.md` |
-| Xcode Team | `YOUR_TEAM_ID` |
-| 证书 | `Apple Development: support@zhileai.net`（**Apple Developer 个人付费账号 $99/年**，证书一年有效） |
+| Xcode Team | 本地/CI 签名配置中填写（不写入仓库） |
+| 证书 | 本地钥匙串中的 Apple Development 证书（签名身份不写入仓库） |
 
 #### dmg 双架构构建（Apple Silicon + Intel，2026-08 已验证）
 

@@ -122,6 +122,8 @@
 | 1.17 | 输入区去 chip 行：上下文收进输入框左侧按钮 + 底部「上下文」面板（新建任务/目标会话/目录），placeholder 显示当前会话标题 | workbench_screen | 输入框上方不再有常驻胶囊行；analyze 零问题、test 13/13 通过 | 1.16 | ✅ | 100% |
 | 1.18 | 手机附件：Relay 附件服务（上传/下载/鉴权/20MB 限制/30 天清理）；手机 `📎` 选图/选文件、上传条与失败重试、消息附件缩略图/文件卡片/全屏看图/文本预览；桌面引擎下载手机附件并注入 prompt 路径、v2 适配层映射电脑端文件/图片 part | relay / workbench_screen / attachment_view / engine.rs / v2.rs | 手机可发附件、可看电脑端附件；relay/rust/flutter 测试与构建通过 | 1.17 | ✅ | 100% |
 | 1.19 | 语音输入方式可配置：长按说话松开发送（上滑取消）/ 点击开始再点结束转写后手动发送；「我的」页设置持久化；桌面预览 Enter 发送、Shift+Enter 换行 | voice_input_button.dart / voice_input_prefs.dart / me_screen.dart / workbench_screen.dart | 两种语音模式可切换并持久化；analyze 零问题、test 17/17 通过 | 1.18 | ✅ | 100% |
+| 1.20 | 富文本消息渲染：代码块语言标签/语法高亮/复制/长代码折叠；Mermaid 离线 WebView 渲染（内置 mermaid.min.js、主题适配、安全沙盒、全屏缩放、复制源码、失败回退源码、流式占位）；Markdown 表格横向滚动与统一样式；文件预览复用 | message_bubble.dart / rich_blocks.dart / code_block_view.dart / mermaid_view.dart / linkified_text.dart / assets/vendor/mermaid.min.js | Mermaid/代码块/表格渲染通过；analyze 零问题、test 25/25 通过、macOS release 构建通过 | 1.19 | ✅ | 100% |
+| 1.21 | 富文本第二期：LaTeX 数学公式（行内 `$...$`、`\(...\)`，块级 ```math / `$$...$$` / `\[...\]`）；Diff 高亮；JSON/YAML 可折叠树与解析失败回退；CSV/TSV 表格；ANSI 终端着色；SVG 安全校验+预览/源码切换+全屏缩放；HTML 源码+沙箱预览（禁 JS、CSP、禁外链）；文件预览复用 | math_view.dart / rich_data_views.dart / svg_block.dart / html_preview_page.dart / code_block_view.dart / rich_blocks.dart | 各行内/块级格式渲染与降级通过；analyze 零问题、test 36/36 通过、macOS release 构建通过 | 1.20 | ✅ | 100% |
 
 ---
 

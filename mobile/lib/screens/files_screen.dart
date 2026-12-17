@@ -8,6 +8,8 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import '../api/protocol.dart';
 import '../api/relay.dart';
 import '../widgets/app_states.dart';
+import '../widgets/linkified_text.dart';
+import '../widgets/rich_blocks.dart';
 
 /// 文件浏览器：只读查看电脑端文件系统。
 /// 树形浏览目录，点文件预览内容（文本/图片）。
@@ -597,50 +599,13 @@ class _FilePreviewPageState extends State<_FilePreviewPage> {
               ? SingleChildScrollView(
                   padding: const EdgeInsets.all(12),
                   child: MarkdownBody(
-                    data: _content.isEmpty ? '（空文件）' : _content,
-                    styleSheet: MarkdownStyleSheet(
-                      p: const TextStyle(
-                          fontSize: 14.5,
-                          height: 1.55,
-                          color: Color(0xFFE9ECF3)),
-                      h1: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFFE9ECF3)),
-                      h2: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFFE9ECF3)),
-                      h3: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFFE9ECF3)),
-                      strong: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFFE9ECF3)),
-                      a: const TextStyle(
-                          color: Color(0xFF4F7CFF),
-                          decoration: TextDecoration.underline),
-                      code: const TextStyle(
-                          fontSize: 12.5,
-                          fontFamily: 'monospace',
-                          color: Color(0xFFE9ECF3),
-                          backgroundColor: Color(0xFF1D2130)),
-                      codeblockDecoration: BoxDecoration(
-                        color: const Color(0xFF0D1117),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      codeblockPadding: const EdgeInsets.all(10),
-                      blockquoteDecoration: BoxDecoration(
-                        color: const Color(0xFF1D2130),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      blockquote: const TextStyle(color: Color(0xFF8790A4)),
-                      horizontalRuleDecoration: const BoxDecoration(
-                        border:
-                            Border(top: BorderSide(color: Color(0xFF242835))),
-                      ),
-                    ),
+                    data: _content.isEmpty
+                        ? '（空文件）'
+                        : normalizeMarkdownMath(_content),
+                    inlineSyntaxes: lingqueMarkdownInlineSyntaxes(),
+                    builders: lingqueMarkdownBuilders(),
+                    styleSheet: lingqueMarkdownStyleSheet(fontSize: 14.5),
+                    onTapLink: (_, href, __) => openLink(href),
                   ),
                 )
               : SingleChildScrollView(
